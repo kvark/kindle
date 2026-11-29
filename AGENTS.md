@@ -949,6 +949,15 @@ past 432) is not met. Undeclared next: the best seed on its own mature
 encoder, the donor on seed 22003, and a label-free way to tell a good
 encoder (the stretch from 0.4M to 0.8M separated these two by 129 per
 game).
+**Running:**
+[`S60`](docs/experiments/2026-11-29-breakout-own-encoder-seed6007.md),
+`X50`'s command on seed 6007: the best seed restarted on its own mature
+encoder, frozen from the first update (the assistant's design; same
+root, `queue-46.json`, guards `guards-46`, 21 jobs, unit
+`kindle-breakout-transplant6007-20261129`, launched 17:52 UTC November
+29, about 7 hours of training). Test: 432 or more per training game
+over 2.8M to 3.6M (seed 6007 fresh 411.2, `X50` 425.1); 418 to 432
+reads as the encoder setting the level.
 The standardized objective (`--cdp-scale-floor`) is source only,
 not in the installed extension. The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU

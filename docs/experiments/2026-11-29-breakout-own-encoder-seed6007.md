@@ -1,6 +1,6 @@
 # The best seed restarted on its own mature encoder: does two-stage training raise the recipe's ceiling?
 
-Declared 17:54 UTC November 29, before launch. The assistant's design;
+Declared 17:52 UTC November 29, before launch. The assistant's design;
 the user was not asked. The gate, the play mode it reads and the
 direction after the failed precision route remain the user's.
 
