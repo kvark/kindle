@@ -53,7 +53,7 @@ The reference is the training return per game over 0.4M to 0.8M on
 1. **No worse:** `Z60`'s return over 0.4M to 0.8M is 280 or more (two
    standard errors of the difference below the pooled reference).
 2. **Better:** it is 330 or more (three standard errors above the
-   pooled reference, 2.5 above `X50`).
+   pooled reference, about two above `X50`).
 
 Observations: the return by 100k bin against `S60`, `X50` and `S50`;
 the first 400,000 actions (57.7 and 60.2 on `D60`'s encoder); latent
