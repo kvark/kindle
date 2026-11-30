@@ -970,6 +970,25 @@ encoder on which `D60`'s reads it to 2.3. The gate-level reading is not
 met. Undeclared next: a label-free way to tell a good encoder (the
 stretch from 0.4M to 0.8M of a restarted run separates `D60`'s from
 `D50`'s by 112 to 129 per game) and a way to grow a better one.
+Post hoc on CPU ([readings](docs/results/2026-11-30-breakout-encoder-growth-readouts.md)):
+an encoder's single-frame ball readout follows the actions it has seen,
+not the updates (train ratio 64 at 0.4M reads as ratio 16 at 0.4M);
+every encoder is still improving slowly at the 1.2M freeze and the one
+never frozen gains nothing after it; runs from the same initial weights
+grow different encoders, and their plain means read as the average of
+the parents; the crop grew no better encoder (8.7 px against `D60`'s
+8.0); the 128x128 input did on the one seed tried (`W22` 8.6 px against
+10.4 for the same seed at 96x96); every encoder is blind to the ball
+among and above the bricks. Train ratio, a later freeze and encoder
+averaging are closed as ways to a better encoder.
+**Running:**
+[`Y60`](docs/experiments/2026-11-30-breakout-encoder-assay-128.md), a
+0.8M-action assay: a fresh 128x128 agent on seed 6007 on `W22`'s
+encoder, frozen from the first update (the assistant's design; same
+root, `queue-47.json`, guards `guards-47`, one job, unit
+`kindle-breakout-assay128-20261130`, about 2.3 hours). It asks whether
+a model at the larger input learns on a mature, still encoder (bars:
+179 and 250 per training game over 0.4M to 0.8M; `S60` 291, `S50` 179).
 The standardized objective (`--cdp-scale-floor`) is source only,
 not in the installed extension. The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
