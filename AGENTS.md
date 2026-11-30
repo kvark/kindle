@@ -1038,6 +1038,17 @@ and above the bricks `G60` is as blind as the plain ones (its agent
 seldom sent the ball there), which is where `O22`'s lead in the mean
 comes from. No full run follows from this declaration; whether the
 sharper reading near the paddle raises the late level is not read.
+**Running:**
+[`P60`](docs/experiments/2026-11-30-breakout-openloop-encoder-full-run.md),
+`S60`'s queue with the donor changed to `O22`'s 1.2M encoder: the full
+recipe as a plain agent on seed 6007 on the open-loop run's encoder,
+3.6M actions and twenty cells (the assistant's design, a new
+experiment with its own reason, not a consequence of `Z60` or `G60`;
+same root, `queue-50.json`, guards `guards-50`, 21 jobs, unit
+`kindle-breakout-openloopfull-20261130`, launched 11:49 UTC November
+30, about 10 hours). It is read on the training return over 2.8M to
+3.6M against the 422.9 of `D60`'s encoder: 439 or more better, 431 to
+439 suggestive, 407 to 431 level, below 407 worse.
 The standardized objective (`--cdp-scale-floor`) is source only,
 not in the installed extension. The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
