@@ -80,6 +80,54 @@ well on a mature, still encoder is not known. That is what the
 [128x128 assay](../experiments/2026-11-30-breakout-encoder-assay-128.md)
 asks.
 
+## Later on November 30: initial weights, replay length, other objectives
+
+After [the 128x128 assay](2026-11-30-breakout-encoder-assay-128.md)
+closed the larger input, the same readout on more existing checkpoints
+(`scratch-scripts/encoder_init.sh`, `encoder_replaysize.sh`;
+`analysis/encoder-readout-init*`, `-C22r50-*`, `-V22-*`, `-O22-*`,
+`-T22-*`, `-S25-*`, `encoder-readout-bands-O22.txt`). Ball x from one
+frame, mean / median px:
+
+| Encoder | Ball x | Note |
+|---|---:|---|
+| Untrained, seed 6007 | 16.0 / 11.5 | paddle 2.0 px |
+| Untrained, seed 5011 | 17.0 / 11.8 | |
+| Untrained, seed 22003 | 16.4 / 11.3 | |
+| Untrained, seed 1009 | 16.4 / 11.6 | |
+| `L22` at 1.2M (22003, 100,000-frame replay) | 10.4 / 5.6 | from the table above |
+| `C22r50` at 0.8M, 1.2M (22003, 50,000 frames) | 10.8 / 6.1, 9.8 / 5.2 | |
+| `V22` at 1.2M (22003, 50,000 frames, completed-value critic) | 10.8 / 5.8 | |
+| `T22` at 1.2M (22003, 100,000 frames, prior-continuation term) | 11.6 / 6.5 | |
+| `S25` at 1.2M (22003, 50,000 frames, model size 25m) | 8.5 / 4.4 | 3,456 features against 2,304 |
+| **`O22` at 1.2M (22003, 100,000 frames, open-loop term)** | **7.1 / 3.6** | ball y 5.0 / 3.2 (`D60` 6.9 / 4.6), paddle 1.7 / 1.4 |
+
+- **The order of the grown encoders is not visible in the initial
+  weights**: the four untrained encoders read the ball to 16.0 to 17.0
+  px and the paddle to 2.0 to 2.2.
+- **The replay's length does not show** on seed 22003: 9.8 and 10.8
+  with 50,000 frames, 10.4 and 11.6 with 100,000. `R60`'s worse encoder
+  (300,000 frames, seed 6007) stands alone.
+- **The open-loop term grew the sharpest encoder measured, on the seed
+  whose plain encoder is the weakest**: 7.1 px against `D60`'s 8.0 and
+  the same seed's 10.4. By ball height it is ahead of `D60`'s above the
+  bricks (15.4 px against 25.0) and just above the paddle (6.5 against
+  7.3; median 3.7 against 4.6), level in open play (5.2 and 4.0
+  against 5.0 and 4.2) and still poor among the bricks (20.7 against
+  22.6). [`O22`](2026-11-18-breakout-open-loop-contact.md) and its
+  frozen twin [`OF22`](2026-11-22-breakout-open-loop-freeze.md) (the
+  same encoder, checked tensor for tensor) did not play better than the
+  plain recipe: with the term the model's KL stays high and the critic
+  overvalues. Those are properties of the model trained with the term,
+  not of the encoder, and the transplant separates the two.
+- The larger model's encoder (`S25`) also reads sharper (8.5), with
+  half again as many output features; it cannot be transplanted into
+  the 12m model.
+
+The [open-loop encoder assay](../experiments/2026-11-30-breakout-encoder-assay-openloop.md)
+asks whether a plain agent on `O22`'s encoder learns faster than on
+`D60`'s.
+
 ## Limits
 
 - One measure, linear, label-based, on one set of frames from one
