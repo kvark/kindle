@@ -1077,7 +1077,7 @@ the smoke runs' weights and a scratch build cache were deleted (lists in
 `cleanup-20261124/` under the collapse root): 243 GB free afterwards.
 Roots from before November 15 were not thinned, because their audits
 pin file hashes. On November 25 the aligned root's 54 frozen duplicates (4.3 GiB)
-were removed the same way (`cleanup-20261125/` under that root). On November 26 the replay root's 54 (4.1 GiB) followed (`cleanup-20261126/` under that root), and `B60`'s 54 (4.1 GiB) after it (`cleanup-20261126b/`). On November 29 the transplant root's 108 (8.2 GiB) were removed (`cleanup-20261129/` under that root). On November 30 `S60`'s 54 (4.1 GiB) followed (`cleanup-20261130/`). **Check `df` before launching a queue; a run needs
+were removed the same way (`cleanup-20261125/` under that root). On November 26 the replay root's 54 (4.1 GiB) followed (`cleanup-20261126/` under that root), and `B60`'s 54 (4.1 GiB) after it (`cleanup-20261126b/`). On November 29 the transplant root's 108 (8.2 GiB) were removed (`cleanup-20261129/` under that root). On November 30 `S60`'s 54 (4.1 GiB) followed (`cleanup-20261130/`). `P60`'s 54 (4.1 GiB) went the same day (`cleanup-20261130b/`). **Check `df` before launching a queue; a run needs
 about 7 GB, 4 GB of it frozen exports that duplicate the checkpoints.** A `journalctl --since` filter without a date, read after
 midnight, names a future time; use dated filters in queue summaries.
 **On November 18 the user replaced the Breakout gate:** "learned well" is
