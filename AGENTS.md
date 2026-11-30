@@ -1021,6 +1021,16 @@ Whether the encoder is better than `D60`'s is not answered: the bar
 of 330 was set above what the stretch can show (the references reach
 336 and 341 only in the next 400,000 actions), and the late level is
 not read by the assay.
+**Running:**
+[`G60`](docs/experiments/2026-11-30-breakout-openloop-encoder-seed6007.md),
+a 1.2M-action growth run: `B60`'s training command on seed 6007 with
+eight-step open-loop supervision added (the assistant's design; same
+root, `queue-49.json`, guards `guards-49`, one job, unit
+`kindle-breakout-openloop6007-20261130`, launched 08:47 UTC November
+30 after a 16,384-action smoke, about 2.7 hours). It asks whether the
+term sharpens the best seed's encoder too (CPU readout bars: 7.6 and
+7.1 px at 1.2M; `D60` 8.1, `O22` 7.1); a full plain run on its encoder
+would be declared separately.
 The standardized objective (`--cdp-scale-floor`) is source only,
 not in the installed extension. The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
