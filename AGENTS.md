@@ -996,6 +996,22 @@ output grid against 6x6, 33.5M world parameters against 17.9M); the
 single-frame readout does not carry across input sizes. The larger
 input is closed at this model configuration, and with it every way to
 a better encoder read on November 30; `D60`'s remains the best.
+Later CPU readings the same day (same note): the order of the grown
+encoders is not in the initial weights (untrained encoders read the
+ball to 16.0 to 17.0 px on four seeds), the replay's length does not
+show on seed 22003, and **the encoder grown with the open-loop term
+(`O22`, seed 22003) is the sharpest measured: 7.1 px against `D60`'s
+8.0 and the same seed's plain 10.4**, ahead just above the paddle and
+above the bricks. `O22` and `OF22` kept the term in the model and did
+not play better; a plain agent on that encoder had not been run.
+**Running:**
+[`Z60`](docs/experiments/2026-11-30-breakout-encoder-assay-openloop.md),
+a 0.8M-action assay: `S60`'s training command on `O22`'s 1.2M encoder,
+frozen from the first update, no open-loop term (the assistant's
+design; same root, `queue-48.json`, guards `guards-48`, one job, unit
+`kindle-breakout-assayopenloop-20261130`, launched 07:04 UTC November
+30, about 1.5 hours). Bars over 0.4M to 0.8M: 280 (no worse than
+`D60`'s encoder, pooled 299.7) and 330 (better).
 The standardized objective (`--cdp-scale-floor`) is source only,
 not in the installed extension. The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
