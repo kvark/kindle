@@ -124,9 +124,12 @@ frame, mean / median px:
   half again as many output features; it cannot be transplanted into
   the 12m model.
 
-The [open-loop encoder assay](../experiments/2026-11-30-breakout-encoder-assay-openloop.md)
-asks whether a plain agent on `O22`'s encoder learns faster than on
-`D60`'s.
+The [open-loop encoder assay](2026-11-30-breakout-encoder-assay-openloop.md)
+asked whether a plain agent on `O22`'s encoder learns faster than on
+`D60`'s: as fast from 0.4M on, and sooner before it. Its report holds
+the readings of the open-loop encoder as it grew (10.1, 8.2, 7.1 and
+6.7 px at 0.4M to 1.6M; `X22b`, the second run with the term, 7.2 at
+1.2M).
 
 ## Limits
 
