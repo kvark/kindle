@@ -986,7 +986,8 @@ averaging are closed as ways to a better encoder.
 0.8M-action assay: a fresh 128x128 agent on seed 6007 on `W22`'s
 encoder, frozen from the first update (the assistant's design; same
 root, `queue-47.json`, guards `guards-47`, one job, unit
-`kindle-breakout-assay128-20261130`, about 2.3 hours). It asks whether
+`kindle-breakout-assay128-20261130`, launched 03:41 UTC November 30,
+about 2.3 hours). It asks whether
 a model at the larger input learns on a mature, still encoder (bars:
 179 and 250 per training game over 0.4M to 0.8M; `S60` 291, `S50` 179).
 The standardized objective (`--cdp-scale-floor`) is source only,
