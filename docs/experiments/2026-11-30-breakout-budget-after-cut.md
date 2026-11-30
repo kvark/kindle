@@ -1,0 +1,104 @@
+# The held-out recipe run to 5.2M actions: is the level still rising at 3.6M?
+
+Declared 19:19 UTC November 30, before launch. The assistant's design;
+the user was not asked. The gate, the play mode it reads and the
+direction after the failed precision route remain the user's.
+
+## Why
+
+Every way to a better encoder tried on November 30 is closed
+([`P60`](../results/2026-11-30-breakout-openloop-encoder-full-run.md)),
+and the gate is not met. One property of the fixed recipe has not been
+measured since the rate cut and the mature start were added: whether
+3.6M actions is where it stops.
+
+- Budget was closed on the recipe before the cut: `E22`, at the full
+  rate, was level from 2.4M to 3.6M. After the cut the learner moves a
+  third as far per action, so the same learning takes longer.
+- **The evidence that it is still rising is weak, and mixed.** The
+  slope of the training return over 2.8M to 3.6M is +16.7 and +14.3
+  per 400,000 actions for the two plain agents on `D60`'s encoder
+  (`S60`, `X50`; together +15.6, standard error 8.1), and their last
+  400,000 actions are their best (436.4 and 429.2). Over all ten full
+  runs with the cut the slope is +3.2 (standard error 3.2; six up,
+  four down; `analysis/late-slope.txt` in the root).
+- The states that decide whether a game passes the first wall (few
+  bricks left, narrow paddle, fast ball) are met only late in good
+  games, so they are the part of the game the learner has seen least.
+
+The run costs about ten hours. It either adds a lever (the recipe's
+length) or closes budget for the fixed recipe as it was closed without
+the cut. `AGENTS.md` rules out unchanged long extensions; this is a
+fresh run under its own declaration with a test set in advance, not a
+continuation started because a run happened to end.
+
+## Run
+
+`L50`: [`X50`](../results/2026-11-26-breakout-encoder-transplant.md)'s
+queue (held-out seed 5011 as a fresh plain agent on `D60`'s frozen
+encoder, byte replay, rate cut from update 150,000) with `--steps
+5200000` instead of 3,600,000 and nothing else changed, and its twenty
+cells moved to the last three checkpoints: matched evaluation on three
+cohorts at 4.4M, 4.8M and 5.2M, own-play dump and reset probe at 5.2M.
+Root `/x/Temp/kindle-breakout-transplant-20261126` (the pinned runner;
+`make_extension_queue.py`, `queue-51.json`, guards `guards-51`, unit
+`kindle-breakout-budget5011-20261130`, run directory
+`L50-cdp-life-ratio16-96-encoderD60-freeze1-lrdrop150k-5200k-s5011`).
+The review file is the one of 20:44 UTC November 24 (same boot, no
+fault since). About 9.7 hours of training at 148 actions per second
+and 20 minutes of cells.
+
+A transplanted run repeats from its command (`P60` equals `Z60` game
+for game through 0.8M), so the run should be `X50` again through 3.6M
+and everything after is new.
+
+## Checks
+
+All 21 jobs complete; the kernel log; the header (transplant of 12
+tensors, byte replay, freeze from update 1); the encoder equals the
+donor's in every checkpoint read; no training game cut;
+`truncated_episodes` in every cell. **Twin check:** the training games
+through 3.6M equal `X50`'s in step, return and length. If they do not,
+the first 3.6M is read as a second sample of `X50` and the test below
+uses this run's own 2.8M to 3.6M stretch as the reference.
+
+## Test
+
+Return per training game over 4.4M to 5.2M against `X50`'s 425.1 over
+2.8M to 3.6M (292 games, standard error 6.9; the difference of two
+such stretches has a standard error near 9.8).
+
+| Band | Return per game, 4.4M to 5.2M | Reading |
+|---|---|---|
+| Rising | 445 or more (two standard errors above) | The recipe's length is a lever. Next, declared separately: where it stops, and the same length on seed 6007. |
+| Suggestive | 435 to 445 | Not shown. The four new 400k stretches are reported; no further run from this declaration. |
+| Level | 405 to 435 | 3.6M is where the fixed recipe stops, on this encoder too. Budget is closed. |
+| Falling | below 405 | The learner declines late; 3.6M stays and later checkpoints are worse. |
+
+Observations, not tests: the four 400k stretches after 3.6M and the
+slope over them; play pooled over 144 games at 4.4M, 4.8M and 5.2M
+against `X50`'s 426 / 427 / 423 with 50 / 51 / 38 past 432, sampled
+and greedy separately (greedy 428 / 429.5 / 425 with 30 / 35 / 21 of
+72); return rates on the wide and narrow paddle (`X50` .972 and .897
+sampled, .978 and .923 greedy); serve stalls; latent loss, KL and
+policy entropy after 3.6M. **Gate-level reading, flagged for the user
+if it occurs:** a checkpoint whose 144 games pool to a median of 430
+or more with 72 or more past 432. One checkpoint of three meeting it
+is not evidence of a level
+([`B60`](../results/2026-11-26-breakout-byte-replay-100k.md): single
+checkpoints span 25 to 54 of 144).
+
+## Predictions
+
+Rising: two in ten. Suggestive or better: four in ten. Falling: one in
+ten.
+
+## Limits
+
+- One run on one seed; its reference stretch is the same run's earlier
+  self, so a slow drift of the games met (not of the learner) would
+  read as a change of level.
+- The reason for the run leans on two runs chosen after seeing their
+  slopes; the ten-run slope does not differ from zero.
+- A held-out seed on a development seed's encoder; the cohorts are the
+  three used throughout.
