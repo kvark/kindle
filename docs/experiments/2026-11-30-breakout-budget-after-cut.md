@@ -103,7 +103,7 @@ ten.
 - A held-out seed on a development seed's encoder; the cohorts are the
   three used throughout.
 
-## Amendment, 05:12 UTC December 1: evaluation on llvmpipe
+## Amendment, 05:10 UTC December 1: evaluation on llvmpipe
 
 Training finished at 05:04 UTC December 1 (5.2M actions, no fault). A
 **seventh GPU kernel fault** (ring timeout, mode-1 reset, VRAM lost;
