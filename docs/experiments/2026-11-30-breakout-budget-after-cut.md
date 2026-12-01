@@ -102,3 +102,27 @@ ten.
   slopes; the ten-run slope does not differ from zero.
 - A held-out seed on a development seed's encoder; the cohorts are the
   three used throughout.
+
+## Amendment, 05:12 UTC December 1: evaluation on llvmpipe
+
+Training finished at 05:04 UTC December 1 (5.2M actions, no fault). A
+**seventh GPU kernel fault** (ring timeout, mode-1 reset, VRAM lost;
+again a frozen-inference job) stopped the queue at 05:06 UTC in its
+third evaluation cell, with 3 of 21 jobs complete (training and the
+two cells of cohort 313131 at 5.2M). Evidence is in
+`gpu-fault-20261201-0506/` under the run root; the nine new fault
+records are not covered by the review of November 24, so **no GPU job
+runs until the user reviews them.**
+
+The declared test reads the training log and is not affected. The 16
+unrun cells, then the dump and the probe at 5.2M, run on Mesa's
+llvmpipe instead (`make_llvmpipe_cells51.py` writes
+`run_llvmpipe_cells51.sh`; the queue's commands with only the output
+paths moved under the run's `llvmpipe/` directory and the Vulkan
+driver changed; one job at a time in a memory-capped unit, about an
+hour per cell), in the order 5.2M, 4.8M, 4.4M, dump, probe. Four
+paired cells did not distinguish llvmpipe from the card on November
+16. If the user's review allows the card first, the unit is stopped
+and the jobs it has not finished run there under a new queue file.
+The stopped cell's partial output is kept in the fault folder and is
+not read.
