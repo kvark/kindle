@@ -1061,19 +1061,29 @@ objective; the 0.8M assay filters bad encoders and does not rank good
 ones; the open-loop term is closed as a way to a better encoder.**
 `D60`'s remains the best, at about 423 per training game under a plain
 agent, and no way to a better one is known.
-**Running:**
 [`L50`](docs/experiments/2026-11-30-breakout-budget-after-cut.md),
 `X50`'s queue with `--steps 5200000`: the held-out recipe on `D60`'s
-encoder run 1.6M actions longer, cells at 4.4M, 4.8M and 5.2M (the
-assistant's design; same root, `make_extension_queue.py`,
-`queue-51.json`, guards `guards-51`, 21 jobs, unit
-`kindle-breakout-budget5011-20261130`, launched 19:19 UTC November 30,
-about 10 hours). It asks whether the fixed recipe is still rising at
-3.6M (the two runs on `D60`'s encoder rise 15.6 per 400k over 2.8M to
-3.6M, standard error 8.1; all ten runs with the cut 3.2, standard
-error 3.2). Read on the training return over 4.4M to 5.2M against
-`X50`'s 425.1: 445 or more rising, 435 to 445 suggestive, 405 to 435
-level, below 405 falling; the run should repeat `X50` through 3.6M.
+encoder run 1.6M actions longer (the assistant's design; same root,
+`make_extension_queue.py`, `queue-51.json`, guards `guards-51`;
+training finished 05:04 UTC December 1, 585 minutes, peak 6.84 GiB),
+repeats `X50` game for game through 3.6M (1,832 games) and lands at
+the edge of its "rising" band: **445.5 per training game over 4.4M to
+5.2M against 425.1 over 2.8M to 3.6M** (difference 20.4, standard
+error 11.2; band edge 445). The four 400k stretches after 3.6M are
+416.0, 439.2, 446.2 and 444.8; the slope over 2.8M to 5.2M is 5.6 per
+400k (standard error 2.5); lives lost per 1,000 actions fall from
+1.45 to 1.47 (2.8M to 3.6M) to 1.38 (4.4M to 5.2M); 79 of 275 training games pass the wall against
+66 of 292, median 424 against 420. **A seventh GPU kernel fault**
+(same shape, again a frozen-inference job) stopped the queue at 05:06
+UTC December 1 in its third evaluation cell (3 of 21 jobs complete;
+evidence in `gpu-fault-20261201-0506/` under the root, nine new fault
+records). **It is not reviewed: no GPU job runs until the user reviews
+it.** The 16 unrun cells, the dump and the probe run on llvmpipe
+(`run_llvmpipe_cells51.sh`, unit
+`kindle-breakout-budget5011-llvmpipe-20261201`, outputs under the
+run's `llvmpipe/`, about an hour per cell); the one cohort evaluated
+on the card at 5.2M pools to 426 with 17 of 48 games past the wall.
+The report follows the cells.
 The standardized objective (`--cdp-scale-floor`) is source only,
 not in the installed extension. The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
