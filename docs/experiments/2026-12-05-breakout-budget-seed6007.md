@@ -168,3 +168,32 @@ log is checked before anything else runs.
 No rerun to 6.8M is declared here. A rerun would repeat this run
 exactly through the action where it was stopped and take about 14
 hours.
+
+## Second amendment, 19:42 UTC December 5: a last checkpoint exists
+
+Written after training ended and before any cell was launched. Read
+since the first amendment: the last action and the last three lines of
+the training log (a loss report, the checkpoint record and the end
+record); no training return after 5.49M and no cell.
+
+The guard stopped training at 19:40:32 UTC for its time limit ("job
+time budget exceeded"; the kernel log has no fault record). The
+trainer ended cleanly on that signal and **wrote a final checkpoint at
+action 6,343,176**, which the first amendment did not expect: the
+6.4M and 6.8M checkpoints do not exist, but the last weights do.
+
+What changes against the first amendment:
+
+- The six cells declared for 6.8M are run at 6,343,176 (the checkpoint
+  number changed, nothing else), beside the six at 6.0M. The late
+  group is then two checkpoints, 288 games, not the declared three;
+  the three-checkpoint flag cannot apply to it.
+- The dump and probe declared for the final checkpoint are taken at
+  6,343,176, not at 6.0M: the first amendment chose 6.0M only because
+  it was expected to be the last checkpoint written.
+- Test 2's window ends at action 6,343,176.
+- They run as `queue-53c.json` (`make_remaining_queue53c.py`: the 26
+  jobs of `queue-53.json` for 6.0M, 5.2M, 4.8M and 4.4M, unchanged,
+  and the eight jobs for 6.8M with the checkpoint number changed to
+  6343176; 34 jobs, guards `guards-53c`). `make_remaining_queue53b.py`
+  was never run.
