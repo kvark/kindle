@@ -1119,7 +1119,7 @@ while another project used the card). **The guard's 62,000-second
 limit counts wall-clock time through a freeze, so it ends training at
 19:40 UTC at about action 6.34M:** the 6.4M and 6.8M checkpoints are
 not written and the queue stops with no cell run. The declaration's
-amendment (17:57 UTC, before anything past 5.49M was read) says what
+amendment (17:56 UTC, before anything past 5.49M was read) says what
 is read instead; the cells for 4.4M to 5.2M and 6.0M run as
 `queue-53b.json`, launched by hand after the kernel log is checked.
 Read from the log so far: the run equals `S60` through 3.6M (1,823

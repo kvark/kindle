@@ -119,7 +119,7 @@ gate-level group of three checkpoints: one in ten.
 - One run; two tests read on overlapping games (4.4M to 5.2M is in
   both).
 
-## Amendment, 17:57 UTC December 5: the run will be cut short of 6.8M
+## Amendment, 17:56 UTC December 5: the run will be cut short of 6.8M
 
 Written while training is still running, at about action 5.5M. What
 had been read by then: the training log through action 5,490,600
