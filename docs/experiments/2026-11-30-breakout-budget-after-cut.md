@@ -126,3 +126,40 @@ paired cells did not distinguish llvmpipe from the card on November
 and the jobs it has not finished run there under a new queue file.
 The stopped cell's partial output is kept in the fault folder and is
 not read.
+
+## Amendment, 01:45 UTC December 5: a new boot, the rest on the card
+
+The llvmpipe unit finished two cells (cohort 777001 at 5.2M, sampled
+and greedy, 104 and 150 minutes) and was in its third when **the host
+went down at about 10:20 UTC December 1** with no shutdown record in
+the journal (cause not known; no kernel GPU record after 05:07 UTC).
+It came back at 16:51 UTC December 2 on kernel 7.0.0-44 (before:
+7.0.0-38), which carries a new build of the amdgpu module (srcversion
+`33F1433450E7B3F0972D7EC`, before `9BDBC866F55BF296F1B7FA2`); Mesa
+(26.0.8), the extension and the runner are unchanged. The frozen
+survival learner and every other job ended with the old boot.
+
+The seventh fault's records were not reviewed by the user; they belong
+to the boot that ended. On December 5 the user's instruction was to
+continue. This boot's kernel journal holds no GPU fault record, so GPU
+jobs run under the plain host guard (`run_gpu_queue.py`, no review
+file); any fault record on this boot stops them and goes to the user.
+
+Order, each step launched by hand:
+
+1. `queue-52-boot-smoke.json` (`make_boot_smoke52.py`): the
+   16,384-action training smoke `smoke-d60` of November 26 into a new
+   directory, and `L50`'s first cell (5.2M, cohort 313131, sampled)
+   into `boot-check/`. Passing: the smoke's training log equals
+   `smoke-d60`'s in every reported number and its final tensors are
+   identical. The repeated cell is an observation (whether a frozen
+   cell repeats game for game on the card is not known); it is not
+   pooled with anything.
+2. `queue-51b.json`: the 16 jobs of `queue-51` not yet done (14 cells,
+   the dump, the probe), unchanged but for the host block. The two
+   llvmpipe cells stand for their cohort at 5.2M; the third, partial
+   llvmpipe output is moved aside and not read.
+
+If the smoke does not reproduce, step 2 still runs (frozen play does
+not need a twin) and the difference is reported; training runs that
+lean on twins of earlier runs would then need their references rerun.
