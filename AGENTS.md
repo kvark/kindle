@@ -1113,8 +1113,11 @@ own mature encoder run 3.2M actions longer, with `S60`'s cells at
 4.4M, 4.8M and 5.2M and again at 6.0M, 6.4M and 6.8M (the assistant's
 design; same root, `make_extension_queue2.py`, `queue-53.json`, guards
 `guards-53`, 41 jobs, unit `kindle-breakout-budget6007-20261205`,
-launched 02:27 UTC December 5 under the plain guard, about 13.5
-hours). Test 1, whether `L50`'s gain repeats: return per training
+launched 02:27 UTC December 5 under the plain guard; frozen at the
+user's request from 04:03 to 06:15 UTC while another project used the
+card, then resumed; training should end at about 19:07 UTC, 33 minutes
+inside the guard's 62,000-second limit at 19:40, which counts
+wall-clock time through a freeze). Test 1, whether `L50`'s gain repeats: return per training
 game over 4.4M to 5.2M against `S60`'s 420.8 (432 or more repeats,
 421 to 432 not settled, below 421 does not repeat). Test 2, where the
 rise stops: the slope over 4.4M to 6.8M per 400k (5 or more still
@@ -1138,8 +1141,17 @@ dimension divided by its batch deviation) is invariant to that
 rescaling. **It is in the installed extension** (rebuilt after it was
 written; the earlier "source only" note was out of date), runs on
 llvmpipe (five updates, finite losses) and has not been run on the
-card. **A CPU job beside the trainer costs it about 10% of its pace**
-(125 to 136 actions per second against 149); keep such jobs short.
+card. **On this boot the trainer runs at about 131 actions per second
+against 149 before the reboot** (`L60` against `S60`, the same games:
+129 to 132 in every stretch from 16,000 actions on, with CPU jobs
+beside it and alone; the old boot ran kernel 7.0.0-38, the cause is
+not established, and the 16,384-action smokes run at the same pace on
+both boots). The earlier note that a CPU job beside the
+trainer costs it 10% of its pace was a wrong attribution and is
+withdrawn; what a CPU job costs has not been measured. A frozen unit's
+buffers leave the card when it suspends (about 7.6 GB of host memory
+here) and come back on thaw; `L60`'s 638 games before the freeze are
+`S60`'s.
 **Declared next, to launch by hand after `L60`'s queue ends:**
 [`U50`](docs/experiments/2026-12-05-breakout-standardized-objective.md),
 `D50`'s command on held-out seed 5011 with the freeze removed and
