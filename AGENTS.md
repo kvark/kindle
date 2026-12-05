@@ -1141,7 +1141,10 @@ midnight, names a future time; use dated filters in queue summaries.
 **On November 18 the user replaced the Breakout gate:** "learned well" is
 measured against the perfect-knowledge planner under the same
 sticky-action protocol, a held-out median near its 437 with most games
-past the first wall (432), not 864 in 90% of games. On a
+past the first wall (432), not 864 in 90% of games. **On December 5 the
+user added: with any doubt, the gate counts as not met** (read here as: a
+level in pooled and in sampled play over several checkpoints of a held-out
+run, not greedy play alone or one checkpoint). On a
 [fresh agent cohort](docs/results/2026-11-12-breakout-agent-heldout.md)
 (4000777001) the seed-1009 pixel-world agent beats the retained CDP agent in
 greedy play at both budgets (177.8 / 163.2 at 200k, 223.0 / 192.0 at 400k),
