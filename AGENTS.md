@@ -1178,13 +1178,20 @@ withdrawn; what a CPU job costs has not been measured. A frozen unit's
 buffers leave the card when it suspends (about 7.6 GB of host memory
 here) and come back on thaw; `L60`'s 638 games before the freeze are
 `S60`'s.
-**Declared next, to launch by hand (`L60`'s queue has ended):**
+**Running:**
 [`U50`](docs/experiments/2026-12-05-breakout-standardized-objective.md),
 `D50`'s command on held-out seed 5011 with the freeze removed and
 `--replay-compact --cdp-scale-floor 0.001` added (the assistant's
 design; root `/x/Temp/kindle-breakout-standardized-20261205`,
-`make_standardized_queue.py`, `queue-54-smoke.json` first, then
-`queue-55.json`, 21 jobs, about 7 hours). Stop rule: under 80 per
+`make_standardized_queue.py`, `queue-55.json`, guards `guards-55`, 21
+jobs, unit `kindle-breakout-standardized5011-20261205`, launched 22:51
+UTC December 5 under the plain guard; about 7.5 hours of training,
+then cells; the guard's limit for training falls at 16:04 UTC
+December 6). Its smoke (`queue-54-smoke.json`) passed the four
+declared bars: 1,001 updates with finite losses, the latent loss
+falling from .98 to .30, 136.9 actions per second, peak 3.78 GiB
+(`D50`'s plain latent loss stood at .20 after as many updates). Stop
+rule: under 80 per
 training game over 0.8M to 1.2M. Test 1: the unfrozen encoder stays
 usable (no stretch from 1.2M on more than 15% below the best earlier
 one). Test 2: the level over 2.8M to 3.6M against `D50`'s 364.2 (381
