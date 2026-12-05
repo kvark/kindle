@@ -1106,31 +1106,46 @@ again repeats game for game on the card: twins of runs made before
 the reboot still hold. **A fault on this boot needs the user's review
 before any further GPU job.** The session scratchpad under `/tmp` was
 lost in the outage; the PR31 draft was restored from its backup.
-**Running:**
-[`L60`](docs/experiments/2026-12-05-breakout-budget-seed6007.md),
+[`L60`](docs/results/2026-12-05-breakout-budget-seed6007.md),
 `S60`'s queue with `--steps 6800000`: the recipe on seed 6007 on its
-own mature encoder run 3.2M actions longer, with `S60`'s cells at
-4.4M, 4.8M and 5.2M and again at 6.0M, 6.4M and 6.8M (the assistant's
-design; same root, `make_extension_queue2.py`, `queue-53.json`, guards
-`guards-53`, 41 jobs, unit `kindle-breakout-budget6007-20261205`,
-launched 02:27 UTC December 5 under the plain guard; frozen at the
-user's request from 04:03 to 06:15 UTC and from 16:04 to 17:54 UTC
-while another project used the card). **The guard's 62,000-second
-limit counts wall-clock time through a freeze, so it ends training at
-19:40 UTC at about action 6.34M:** the 6.4M and 6.8M checkpoints are
-not written and the queue stops with no cell run. The declaration's
-amendment (17:56 UTC, before anything past 5.49M was read) says what
-is read instead; the cells for 4.4M to 5.2M and 6.0M run as
-`queue-53b.json`, launched by hand after the kernel log is checked.
-Read from the log so far: the run equals `S60` through 3.6M (1,823
-games), and **test 1 repeats: 448.4 per training game over 4.4M to
-5.2M against 420.8** (gain 27.6, standard error 10.7; `L50`'s 20.4).
-Test 1, whether `L50`'s gain repeats: return per training
-game over 4.4M to 5.2M against `S60`'s 420.8 (432 or more repeats,
-421 to 432 not settled, below 421 does not repeat). Test 2, where the
-rise stops: the slope over 4.4M to 6.8M per 400k (5 or more still
-rising, -2.5 to 2.5 level). The run should repeat `S60` through 3.6M.
-Post hoc on CPU while it trains
+own mature encoder run longer (the assistant's design; same root,
+`queue-53.json` for training, then `queue-53c.json`, 34 jobs, finished
+22:10 UTC December 5, no fault), **repeats `L50`'s gain: 448.4 per
+training game over 4.4M to 5.2M against 420.8 over 2.8M to 3.6M**
+(gain 27.6, standard error 10.7; two-seed mean gain 24.0, standard
+error 7.8), after equalling `S60` game for game through 3.6M.
+**Length after the rate cut is a lever on both seeds; the recipe's
+length goes to 5.2M at least.** Training stopped at action 6,343,176,
+not 6.8M: the unit was frozen twice at the user's request (04:03 to
+06:15 and 16:04 to 17:54 UTC) and **the guard's job limit is
+wall-clock time that runs through a freeze**, so it ended training at
+19:40 UTC. **The trainer ends cleanly on that stop and writes its last
+weights.** Two amendments, each written before the data it concerns,
+moved test 2's window and the 6.8M cells to the last action. Test 2
+(where the rise stops) is not resolved: the slope over 4.4M to 6.34M
+is 2.7 per 400k (standard error 3.9); the last 800,000 actions are the
+run's highest stretch (466.1 per game, 36% of training games past the
+wall against 21% over 2.8M to 3.6M), and again the gain is longer
+games (lives lost per 1,000 actions 1.32 against 1.44 to 1.52), not
+faster scoring. Play at 4.4M / 4.8M / 5.2M / 6.0M / 6.34M pools to 434
+/ 424.5 / 426.5 / 428 / 431.5 with 74 / 49 / 56 / 60 / 71 of 144 past
+the wall and no game cut; **greedy play over the five checkpoints has
+a median of 442.5 with 212 of 360 games past the wall (59%) and
+returns the ball at the gate's planner's rates in the two late ones
+(.977 wide, .937 narrow, .900 of the fastest narrow balls); sampled
+play has a median of 421 with 98 of 360 (27%)** and returns .969 and
+.905. The gain is on the narrow paddle, as on seed 5011. The state's
+readouts, the critic and the policy's entropy do not move with the
+level. One checkpoint (4.4M) meets the declared single-checkpoint
+flag; **the gate is not met** (pooled play 43% past the wall, sampled
+27%, a development seed). The distance to the gate is now sampled
+play. A guard stop for the time limit is not a device fault: check
+the kernel log, then run the cells for the checkpoints that exist
+under a new queue file. **To hold a queue for another project, stop
+the queue runner between jobs (`kill -STOP`, later `-CONT`): no job's
+limit is counting then;** a freeze in the middle of a job costs that
+job's time budget.
+Post hoc on CPU while it trained
 ([readings](docs/results/2026-12-05-breakout-encoder-variance-readings.md)):
 sampled actions that leave the policy's top move class near contact
 account for at most 7 to 15 of each dump's 100 to 121 lost balls (five
@@ -1149,18 +1164,21 @@ dimension divided by its batch deviation) is invariant to that
 rescaling. **It is in the installed extension** (rebuilt after it was
 written; the earlier "source only" note was out of date), runs on
 llvmpipe (five updates, finite losses) and has not been run on the
-card. **On this boot the trainer runs at about 131 actions per second
-against 149 before the reboot** (`L60` against `S60`, the same games:
-129 to 132 in every stretch from 16,000 actions on, with CPU jobs
-beside it and alone; the old boot ran kernel 7.0.0-38, the cause is
-not established, and the 16,384-action smokes run at the same pace on
-both boots). The earlier note that a CPU job beside the
+card. **On this boot the trainer runs at about 133 actions per second
+against 149 before the reboot** (`L60` against `S60`, the same games,
+with CPU jobs beside it and alone: 109.5 ms per update against 100.1,
+the extra time in the phases made of many small submissions, replay
+sampling, the posterior pass and imagination, and in acting, not in
+the world-model update; the old boot ran kernel 7.0.0-38, the cause
+is not established, and the 16,384-action smokes run at the same pace
+on both boots). **Plan a 3.6M run at 7.5 hours and set time limits
+from this pace.** The earlier note that a CPU job beside the
 trainer costs it 10% of its pace was a wrong attribution and is
 withdrawn; what a CPU job costs has not been measured. A frozen unit's
 buffers leave the card when it suspends (about 7.6 GB of host memory
 here) and come back on thaw; `L60`'s 638 games before the freeze are
 `S60`'s.
-**Declared next, to launch by hand after `L60`'s queue ends:**
+**Declared next, to launch by hand (`L60`'s queue has ended):**
 [`U50`](docs/experiments/2026-12-05-breakout-standardized-objective.md),
 `D50`'s command on held-out seed 5011 with the freeze removed and
 `--replay-compact --cdp-scale-floor 0.001` added (the assistant's
@@ -1251,7 +1269,7 @@ The **five-game goal is unfinished**:
 | [Boxing](docs/results/2026-10-25-cdp-cheap-boxing.md) |1M32:76.833/79.167,two learners with24/24 wins,in28m22s/28m13s|Both pass; broad reliability open|
 | [Freeway](docs/results/2026-10-25-cdp-cheap-freeway.md) |Aided1M32:31.042/32.000,two learners with24/24 successes,in28m17s/28m50s|Aid off during evaluation; broad reliability open|
 | [Pong](docs/results/2026-10-25-cdp-cheap-pong.md) |12M48/B16/R16:greedy15.208 on both learners,24/24 wins,in41m28s/41m31s|Greedy passes narrowly; sampled passes one of two|
-| [Breakout](docs/results/2026-11-02-cdp-breakout-replay-value1.md) | Retain 200k sampled70.750/greedy143.667 in21m28s; [400k budget point](docs/results/2026-11-03-cdp-breakout-budget400k.md) scores92.792/173.708 in43m37s; clean life-terminal recipe at [1.2M actions](docs/results/2026-11-16-breakout-ratio16-budget.md): cell means 264 to 353, pooled medians 334/350 on seeds 22003/1009, 150m each; [held-out seed 5011](docs/results/2026-11-17-breakout-heldout-and-budget.md) median 276; unchanged recipe's best checkpoint (22003 at 1.6M) median 380.5; [encoder frozen from 1.2M](docs/results/2026-11-20-breakout-encoder-freeze.md): 404.5 at 2.8M on seed 22003, [held-out seed 5011](docs/results/2026-11-21-breakout-encoder-freeze-seed5011.md) 382 at 2.4M; [frozen from 800k to 3.6M](docs/results/2026-11-21-breakout-encoder-freeze-800k.md): level at about 345 per training game, 402.5 at 3.6M; [open-loop supervision on the frozen recipe](docs/results/2026-11-22-breakout-open-loop-freeze.md): worse, 338 at 3.6M; [tempered play](docs/results/2026-11-22-breakout-tempered-play.md): no more balls returned; [averaged checkpoints](docs/results/2026-11-22-breakout-averaged-checkpoints.md): 420 with 40 of 144 past 432 on seed 22003, held-out 409 with 19 of 144; [learning rates cut to a quarter from 2.4M](docs/results/2026-11-23-breakout-learning-rate-drop.md): 382 per training game against 344, 420 with 24 of 96 past 432 at 2.8M, 406.5 with 18 at 3.6M (seed 22003); [the same drop on held-out seed 5011](docs/results/2026-11-23-breakout-learning-rate-drop-seed5011.md): 364 per training game over 2.8M to 3.6M, 404.5 with 17 of 144 past 432 at 3.2M, 398 with 22 at 3.6M; [the fixed recipe on fresh seed 6007](docs/results/2026-11-24-breakout-recipe-seed6007.md): 412 per training game over 2.8M to 3.6M, 424.5 with 39 of 144 past 432 at 3.6M (424 with 45 at 2.8M), greedy 427.5 with 25 of 72; [the actor's entropy coefficient cut to a tenth from 2.4M](docs/results/2026-11-24-breakout-actor-entropy-schedule.md): policy far sharper, play unchanged (424 with 41 of 144 at 3.6M); [the input cropped to the playfield](docs/results/2026-11-24-breakout-playfield-crop.md): state no sharper, 392 per training game, 413 with 20 of 144 at 3.6M; [the 1:1 input with a cross-entropy decoder](docs/results/2026-11-25-breakout-aligned-input-sharp-loss.md): ball read sharper, paddle and offset worse, 364 per training game, 402.5 with 9 of 144 at 3.6M; [a 300,000-frame byte replay](docs/results/2026-11-26-breakout-replay-300k.md): 392 per training game, 419.5 with 43 of 144 at 3.6M; [the byte replay at 100,000 frames, a repeat of the recipe](docs/results/2026-11-26-breakout-byte-replay-100k.md): 410 per training game (recipe pooled 411), 428 with 54 of 144 at 3.6M, greedy 431 with 34 of 72; [held-out seed 5011 on seed 6007's frozen encoder](docs/results/2026-11-26-breakout-encoder-transplant.md): 425 per training game (364 with its own growing encoder), 426 / 427 / 423 with 50 / 51 / 38 of 144; [its control on seed 5011's own frozen encoder](docs/results/2026-11-27-breakout-encoder-transplant-control.md): 399 per training game, 414 / 402 / 409 with 33 / 24 / 26; [seed 6007 restarted on its own mature encoder](docs/results/2026-11-30-breakout-own-encoder-seed6007.md): 421 per training game, level with seed 5011 on that encoder, 420.5 / 423.5 / 424 with 38 / 43 / 46; [a fresh 128x128 agent on a mature 128x128 encoder](docs/results/2026-11-30-breakout-encoder-assay-128.md): 116 per training game over 0.4M to 0.8M against 291 at 96x96, larger input closed; [a plain agent on the open-loop run's encoder](docs/results/2026-11-30-breakout-encoder-assay-openloop.md): 298 per training game over 0.4M to 0.8M, level with the best plain encoder, sooner off the ground; [the open-loop term on seed 6007](docs/results/2026-11-30-breakout-openloop-encoder-seed6007.md): encoder reads 8.0 px as without the term (sharper below the bricks, not above), agent learns 300,000 to 400,000 actions later; [the full recipe as a plain agent on the open-loop run's encoder](docs/results/2026-11-30-breakout-openloop-encoder-full-run.md): 395 per training game against 423 on the best plain encoder, 411.5 / 423 / 424 with 31 / 46 / 43 of 144, open-loop encoders closed; [the held-out recipe on the best encoder run to 5.2M](docs/results/2026-12-05-breakout-budget-after-cut.md): 445.5 per training game over 4.4M to 5.2M against 425 at 3.6M, 426.5 / 428 / 424 with 54 / 64 / 46 of 144, greedy 431.5 with 103 of 216 over the three checkpoints, the gain on the narrow paddle | [New cohort](docs/results/2026-11-06-cdp-breakout-seed22003.md):greedy94.625/75.250 andsampled70.500/44.708 on1009/22003; material seed/cohort variation. All0/24 two-wall. Gate since November 18 (user): the perfect-knowledge planner's level under sticky actions, held-out median near 437 with most games past 432; unmet (best single checkpoint 420 with 24 of 96 past 432 on a development seed, held-out 404.5 with 17 of 144 and 398 with 22 of 144, held-out on a donor encoder 427 with 51 of 144 and, run to 4.8M, 428 with 64 of 144, fresh seed 6007 424 with 45 of 144, 424.5 with 39 of 144 and, in its repeat, 428 with 54 of 144; averaged checkpoints 420 with 40 of 144 and held-out 409 with 19 of 144). Original864/90% gate retired (0 of 20 for that planner); collapse after 2.2M actions unless the encoder is frozen |
+| [Breakout](docs/results/2026-11-02-cdp-breakout-replay-value1.md) | Retain 200k sampled70.750/greedy143.667 in21m28s; [400k budget point](docs/results/2026-11-03-cdp-breakout-budget400k.md) scores92.792/173.708 in43m37s; clean life-terminal recipe at [1.2M actions](docs/results/2026-11-16-breakout-ratio16-budget.md): cell means 264 to 353, pooled medians 334/350 on seeds 22003/1009, 150m each; [held-out seed 5011](docs/results/2026-11-17-breakout-heldout-and-budget.md) median 276; unchanged recipe's best checkpoint (22003 at 1.6M) median 380.5; [encoder frozen from 1.2M](docs/results/2026-11-20-breakout-encoder-freeze.md): 404.5 at 2.8M on seed 22003, [held-out seed 5011](docs/results/2026-11-21-breakout-encoder-freeze-seed5011.md) 382 at 2.4M; [frozen from 800k to 3.6M](docs/results/2026-11-21-breakout-encoder-freeze-800k.md): level at about 345 per training game, 402.5 at 3.6M; [open-loop supervision on the frozen recipe](docs/results/2026-11-22-breakout-open-loop-freeze.md): worse, 338 at 3.6M; [tempered play](docs/results/2026-11-22-breakout-tempered-play.md): no more balls returned; [averaged checkpoints](docs/results/2026-11-22-breakout-averaged-checkpoints.md): 420 with 40 of 144 past 432 on seed 22003, held-out 409 with 19 of 144; [learning rates cut to a quarter from 2.4M](docs/results/2026-11-23-breakout-learning-rate-drop.md): 382 per training game against 344, 420 with 24 of 96 past 432 at 2.8M, 406.5 with 18 at 3.6M (seed 22003); [the same drop on held-out seed 5011](docs/results/2026-11-23-breakout-learning-rate-drop-seed5011.md): 364 per training game over 2.8M to 3.6M, 404.5 with 17 of 144 past 432 at 3.2M, 398 with 22 at 3.6M; [the fixed recipe on fresh seed 6007](docs/results/2026-11-24-breakout-recipe-seed6007.md): 412 per training game over 2.8M to 3.6M, 424.5 with 39 of 144 past 432 at 3.6M (424 with 45 at 2.8M), greedy 427.5 with 25 of 72; [the actor's entropy coefficient cut to a tenth from 2.4M](docs/results/2026-11-24-breakout-actor-entropy-schedule.md): policy far sharper, play unchanged (424 with 41 of 144 at 3.6M); [the input cropped to the playfield](docs/results/2026-11-24-breakout-playfield-crop.md): state no sharper, 392 per training game, 413 with 20 of 144 at 3.6M; [the 1:1 input with a cross-entropy decoder](docs/results/2026-11-25-breakout-aligned-input-sharp-loss.md): ball read sharper, paddle and offset worse, 364 per training game, 402.5 with 9 of 144 at 3.6M; [a 300,000-frame byte replay](docs/results/2026-11-26-breakout-replay-300k.md): 392 per training game, 419.5 with 43 of 144 at 3.6M; [the byte replay at 100,000 frames, a repeat of the recipe](docs/results/2026-11-26-breakout-byte-replay-100k.md): 410 per training game (recipe pooled 411), 428 with 54 of 144 at 3.6M, greedy 431 with 34 of 72; [held-out seed 5011 on seed 6007's frozen encoder](docs/results/2026-11-26-breakout-encoder-transplant.md): 425 per training game (364 with its own growing encoder), 426 / 427 / 423 with 50 / 51 / 38 of 144; [its control on seed 5011's own frozen encoder](docs/results/2026-11-27-breakout-encoder-transplant-control.md): 399 per training game, 414 / 402 / 409 with 33 / 24 / 26; [seed 6007 restarted on its own mature encoder](docs/results/2026-11-30-breakout-own-encoder-seed6007.md): 421 per training game, level with seed 5011 on that encoder, 420.5 / 423.5 / 424 with 38 / 43 / 46; [a fresh 128x128 agent on a mature 128x128 encoder](docs/results/2026-11-30-breakout-encoder-assay-128.md): 116 per training game over 0.4M to 0.8M against 291 at 96x96, larger input closed; [a plain agent on the open-loop run's encoder](docs/results/2026-11-30-breakout-encoder-assay-openloop.md): 298 per training game over 0.4M to 0.8M, level with the best plain encoder, sooner off the ground; [the open-loop term on seed 6007](docs/results/2026-11-30-breakout-openloop-encoder-seed6007.md): encoder reads 8.0 px as without the term (sharper below the bricks, not above), agent learns 300,000 to 400,000 actions later; [the full recipe as a plain agent on the open-loop run's encoder](docs/results/2026-11-30-breakout-openloop-encoder-full-run.md): 395 per training game against 423 on the best plain encoder, 411.5 / 423 / 424 with 31 / 46 / 43 of 144, open-loop encoders closed; [the held-out recipe on the best encoder run to 5.2M](docs/results/2026-12-05-breakout-budget-after-cut.md): 445.5 per training game over 4.4M to 5.2M against 425 at 3.6M, 426.5 / 428 / 424 with 54 / 64 / 46 of 144, greedy 431.5 with 103 of 216 over the three checkpoints, the gain on the narrow paddle; [seed 6007 on that encoder run to 6.34M](docs/results/2026-12-05-breakout-budget-seed6007.md): the gain repeats (448 per training game over 4.4M to 5.2M against 421), 434 / 424.5 / 426.5 / 428 / 431.5 with 74 / 49 / 56 / 60 / 71 of 144 at 4.4M to 6.34M, greedy 442.5 with 212 of 360 over the five checkpoints, sampled 421 with 98 of 360 | [New cohort](docs/results/2026-11-06-cdp-breakout-seed22003.md):greedy94.625/75.250 andsampled70.500/44.708 on1009/22003; material seed/cohort variation. All0/24 two-wall. Gate since November 18 (user): the perfect-knowledge planner's level under sticky actions, held-out median near 437 with most games past 432; unmet (best single checkpoint 420 with 24 of 96 past 432 on a development seed, held-out 404.5 with 17 of 144 and 398 with 22 of 144, held-out on a donor encoder 427 with 51 of 144 and, run to 4.8M, 428 with 64 of 144, fresh seed 6007 424 with 45 of 144, 424.5 with 39 of 144 and, in its repeat, 428 with 54 of 144, seed 6007 on its own mature encoder run to 6.34M 434 with 74 of 144 at one checkpoint and 43% of 720 games over five, greedy play 59%, sampled 27%; averaged checkpoints 420 with 40 of 144 and held-out 409 with 19 of 144). Original864/90% gate retired (0 of 20 for that planner); collapse after 2.2M actions unless the encoder is frozen |
 | [Qbert](docs/results/2026-11-02-cdp-qbert-r20-seed18013.md) |Fixed240k/R20:greedy15,279.167/15,931.250 on16001/18013,24/24 first pyramids each,in25m58s/26m23s|One passing development learner andone fresh confirmation;sampled12,972.917/14,976.042 both fail15k. Earlier R24 failure remains; broad reliability open|
 
 Published long-run scores are aspirations,not matched-budget comparisons.
