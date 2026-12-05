@@ -127,7 +127,7 @@ and the jobs it has not finished run there under a new queue file.
 The stopped cell's partial output is kept in the fault folder and is
 not read.
 
-## Amendment, 01:45 UTC December 5: a new boot, the rest on the card
+## Amendment, 01:44 UTC December 5: a new boot, the rest on the card
 
 The llvmpipe unit finished two cells (cohort 777001 at 5.2M, sampled
 and greedy, 104 and 150 minutes) and was in its third when **the host
