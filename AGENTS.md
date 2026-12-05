@@ -1119,8 +1119,27 @@ game over 4.4M to 5.2M against `S60`'s 420.8 (432 or more repeats,
 421 to 432 not settled, below 421 does not repeat). Test 2, where the
 rise stops: the slope over 4.4M to 6.8M per 400k (5 or more still
 rising, -2.5 to 2.5 level). The run should repeat `S60` through 3.6M.
-The standardized objective (`--cdp-scale-floor`) is source only,
-not in the installed extension. The first queue stopped at job 9 of 23 on a **full disk**
+Post hoc on CPU while it trains
+([readings](docs/results/2026-12-05-breakout-encoder-variance-readings.md)):
+sampled actions that leave the policy's top move class near contact
+account for at most 7 to 15 of each dump's 100 to 121 lost balls (five
+dumps), and two thirds of greedy play's lost balls at 5.2M are the
+fastest balls. **The encoder's drift is variance concentration:** on
+`L22` about eighteen dimensions that carry nothing about the paddle or
+the ball take half of the output's variance between 0.8M and 1.2M
+(effective dimensions 354, 55 and 39 at 0.8M, 1.2M and 2.4M) while the
+other 2,290 keep their content through the collapse; the
+variance-weighted cosine follows the scale. Among the five frozen plain
+encoders the share of the objective that follows the ball orders the
+runs by level (.363 and .368 at 412 and 410, .258 at 392, .217 at 382,
+.172 at 364), and `R60`'s deficit goes with concentration, not content.
+The standardized objective (`--cdp-scale-floor`, each centered
+dimension divided by its batch deviation) is invariant to that
+rescaling. **It is in the installed extension** (rebuilt after it was
+written; the earlier "source only" note was out of date), runs on
+llvmpipe (five updates, finite losses) and has not been run on the
+card. **A CPU job beside the trainer costs it about 10% of its pace**
+(125 to 136 actions per second against 149); keep such jobs short. The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
 fault; smoke-run weights were deleted to finish. On November 22 the
 user approved deleting the October 27 to November 9 run roots: 283
