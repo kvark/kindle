@@ -118,3 +118,53 @@ gate-level group of three checkpoints: one in ten.
   is why the band is stated on this seed's own gain.
 - One run; two tests read on overlapping games (4.4M to 5.2M is in
   both).
+
+## Amendment, 17:57 UTC December 5: the run will be cut short of 6.8M
+
+Written while training is still running, at about action 5.5M. What
+had been read by then: the training log through action 5,490,600
+(test 1's window is complete: 448.4 per game over 4.4M to 5.2M; the
+stretch from 5.2M to 5.49M stands at 427.5), and the twin check (all
+1,823 games through 3.6M equal `S60`'s). Nothing after 5.49M and no
+cell had been read.
+
+**What happened.** The user asked for the card twice, and the unit was
+frozen from 04:03:50 to 06:15:49 UTC and from 16:04:44 to 17:54:32 UTC
+(4 hours 2 minutes in all). The host guard's limit for the training
+job is 62,000 seconds of wall-clock time from its start, which a
+freeze does not stop, so the guard will end training at 19:40:32 UTC.
+The trainer also runs at 131 to 135 actions per second on this boot,
+not the 148 this declaration assumed. At that pace training reaches
+about action 6.34M: the checkpoints at 6.4M and 6.8M will not be
+written, and the queue will stop on the failed training job with no
+cell run. A stop by the time limit is not a device fault; the kernel
+log is checked before anything else runs.
+
+**What is read instead.**
+
+- **Test 1** is unchanged; its window is complete.
+- **Test 2** is read on the slope of the training return over 4.4M to
+  the last action trained (about 6.34M, a window of 1.94M instead of
+  2.4M), per 400,000 actions, with the same four bands. Its standard
+  error will be near 3.4 instead of 2.5, wider than a band, so the
+  band is reported with the standard error beside it and a slope
+  within one standard error of a band edge is called unresolved
+  between the two bands.
+- Beside it: the level over the last 800,000 actions trained (about
+  5.54M to 6.34M, none of it read yet) against the run's own 4.4M to
+  5.2M, and the 400k stretches after 3.6M (the last one partial).
+- **Cells:** the eighteen cells at 4.4M, 4.8M and 5.2M with the dump
+  and probe at 5.2M, as declared, and the six cells at 6.0M. The cells
+  at 6.4M and 6.8M do not exist. The dump and probe declared for 6.8M
+  are taken at 6.0M, the last checkpoint written. The late group is
+  one checkpoint of three, so only the single-checkpoint flag can
+  apply to it, and one checkpoint is not evidence of a level.
+- They run as `queue-53b.json` (`make_remaining_queue53b.py`: the 26
+  jobs of `queue-53.json` for those four checkpoints, unchanged, and
+  the 6.8M dump and probe jobs with the checkpoint number changed to
+  6000000; 28 jobs, guards `guards-53b`), launched by hand after
+  training has ended and the kernel log has been checked.
+
+No rerun to 6.8M is declared here. A rerun would repeat this run
+exactly through the action where it was stopped and take about 14
+hours.

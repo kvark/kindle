@@ -1114,10 +1114,18 @@ own mature encoder run 3.2M actions longer, with `S60`'s cells at
 design; same root, `make_extension_queue2.py`, `queue-53.json`, guards
 `guards-53`, 41 jobs, unit `kindle-breakout-budget6007-20261205`,
 launched 02:27 UTC December 5 under the plain guard; frozen at the
-user's request from 04:03 to 06:15 UTC while another project used the
-card, then resumed; training should end at about 19:07 UTC, 33 minutes
-inside the guard's 62,000-second limit at 19:40, which counts
-wall-clock time through a freeze). Test 1, whether `L50`'s gain repeats: return per training
+user's request from 04:03 to 06:15 UTC and from 16:04 to 17:54 UTC
+while another project used the card). **The guard's 62,000-second
+limit counts wall-clock time through a freeze, so it ends training at
+19:40 UTC at about action 6.34M:** the 6.4M and 6.8M checkpoints are
+not written and the queue stops with no cell run. The declaration's
+amendment (17:57 UTC, before anything past 5.49M was read) says what
+is read instead; the cells for 4.4M to 5.2M and 6.0M run as
+`queue-53b.json`, launched by hand after the kernel log is checked.
+Read from the log so far: the run equals `S60` through 3.6M (1,823
+games), and **test 1 repeats: 448.4 per training game over 4.4M to
+5.2M against 420.8** (gain 27.6, standard error 10.7; `L50`'s 20.4).
+Test 1, whether `L50`'s gain repeats: return per training
 game over 4.4M to 5.2M against `S60`'s 420.8 (432 or more repeats,
 421 to 432 not settled, below 421 does not repeat). Test 2, where the
 rise stops: the slope over 4.4M to 6.8M per 400k (5 or more still
