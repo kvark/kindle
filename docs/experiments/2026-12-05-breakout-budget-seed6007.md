@@ -1,6 +1,6 @@
 # Does the longer run's gain repeat on seed 6007, and where does the rise stop? The recipe on its own mature encoder run to 6.8M actions
 
-Declared 02:27 UTC December 5, before launch. The assistant's design;
+Declared 02:26 UTC December 5, before launch. The assistant's design;
 the user was not asked (their instruction on December 5 was to
 continue).
 

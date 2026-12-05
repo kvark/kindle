@@ -1106,6 +1106,19 @@ again repeats game for game on the card: twins of runs made before
 the reboot still hold. **A fault on this boot needs the user's review
 before any further GPU job.** The session scratchpad under `/tmp` was
 lost in the outage; the PR31 draft was restored from its backup.
+**Running:**
+[`L60`](docs/experiments/2026-12-05-breakout-budget-seed6007.md),
+`S60`'s queue with `--steps 6800000`: the recipe on seed 6007 on its
+own mature encoder run 3.2M actions longer, with `S60`'s cells at
+4.4M, 4.8M and 5.2M and again at 6.0M, 6.4M and 6.8M (the assistant's
+design; same root, `make_extension_queue2.py`, `queue-53.json`, guards
+`guards-53`, 41 jobs, unit `kindle-breakout-budget6007-20261205`,
+launched 02:27 UTC December 5 under the plain guard, about 13.5
+hours). Test 1, whether `L50`'s gain repeats: return per training
+game over 4.4M to 5.2M against `S60`'s 420.8 (432 or more repeats,
+421 to 432 not settled, below 421 does not repeat). Test 2, where the
+rise stops: the slope over 4.4M to 6.8M per 400k (5 or more still
+rising, -2.5 to 2.5 level). The run should repeat `S60` through 3.6M.
 The standardized objective (`--cdp-scale-floor`) is source only,
 not in the installed extension. The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
