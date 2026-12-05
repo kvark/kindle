@@ -7,9 +7,10 @@ smoke on the card has passed; `L60` is not changed by this declaration.
 
 ## Why
 
-The encoder sets the level a run reaches (the same held-out seed trains
-at 364, 399 and 425 per game on three encoders), and no way to grow a
-better one is known. The
+The encoder sets the level a run reaches (held-out seed 5011 trains at
+364 per game on its own encoder as it grows, 399 restarted on that
+encoder and 425 on the best seed's), and no way to grow a better one is
+known. The
 [readings of December 5](../results/2026-12-05-breakout-encoder-variance-readings.md)
 say what the plain objective does to an encoder: it weighs every output
 dimension by its variance, the encoder's variance moves into a few
@@ -48,9 +49,10 @@ builder asserts these are the only differences), guards `guards-55`,
 the plain host guard. About 7 hours of training.
 
 The floor is not tuned. An untrained encoder's dimensions have a median
-variance of .0035 on the reference frames (a quarter under .0008), a
-grown one's .04 to .08 (a tenth under .005 to .012): .001 damps the
-weakest dimensions at the start and almost none of a grown encoder's.
+variance of .0035 on the reference frames (a quarter under .0008), the
+recipe's grown ones .035 to .08 where they have not concentrated (a
+tenth under .005 to .012): .001 damps the weakest dimensions at the
+start and almost none of a grown encoder's.
 
 Before it, `queue-54-smoke.json` (one job, the same training command
 cut to 16,384 actions): it must finish with finite losses, a latent
@@ -71,8 +73,8 @@ is reported as not learning under this objective.
 ## Test 1: does the unfrozen encoder stay usable?
 
 On the plain objective an unfrozen run on seed 22003 fell from 264 per
-training game to 50 after 2.2M, and on this seed returns were falling
-from 1.0M until the freeze at 1.2M.
+training game to 50 after 2.2M, and on this seed the latent loss was
+rising from 1.0M until the freeze at 1.2M.
 
 Pass: from 1.2M on, no 400,000-action stretch's return per training
 game is more than 15% below the highest earlier stretch, and the return
