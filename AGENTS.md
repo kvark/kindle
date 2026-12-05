@@ -1139,7 +1139,18 @@ rescaling. **It is in the installed extension** (rebuilt after it was
 written; the earlier "source only" note was out of date), runs on
 llvmpipe (five updates, finite losses) and has not been run on the
 card. **A CPU job beside the trainer costs it about 10% of its pace**
-(125 to 136 actions per second against 149); keep such jobs short. The first queue stopped at job 9 of 23 on a **full disk**
+(125 to 136 actions per second against 149); keep such jobs short.
+**Declared next, to launch by hand after `L60`'s queue ends:**
+[`U50`](docs/experiments/2026-12-05-breakout-standardized-objective.md),
+`D50`'s command on held-out seed 5011 with the freeze removed and
+`--replay-compact --cdp-scale-floor 0.001` added (the assistant's
+design; root `/x/Temp/kindle-breakout-standardized-20261205`,
+`make_standardized_queue.py`, `queue-54-smoke.json` first, then
+`queue-55.json`, 21 jobs, about 7 hours). Stop rule: under 80 per
+training game over 0.8M to 1.2M. Test 1: the unfrozen encoder stays
+usable (no stretch from 1.2M on more than 15% below the best earlier
+one). Test 2: the level over 2.8M to 3.6M against `D50`'s 364.2 (381
+or more better, below 348 worse). The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
 fault; smoke-run weights were deleted to finish. On November 22 the
 user approved deleting the October 27 to November 9 run roots: 283
