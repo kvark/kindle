@@ -1254,6 +1254,16 @@ two earlier probes of each run are `queue-57-probes.json`, post hoc),
 not explained: **one probe reading of an unfrozen run is not a level.**
 The gate is not met. Not run: a standardized-grown encoder as the
 donor of a restarted agent.
+**Running:** [an evaluation-only temperature screen](docs/experiments/2026-12-06-breakout-tempered-play-long-runs.md)
+on the long runs' late checkpoints (the assistant's design; root
+`/x/Temp/kindle-breakout-temperature-20261206`, `queue-58.json`, 36
+sampled cells, unit `kindle-breakout-temperature-20261206`, launched
+23:54 UTC December 6): `L60` at 6.0M and 6.34M and `L50` at 4.8M and
+5.2M with `--action-temperature` .25, .1 and .5. On those four
+checkpoints sampled play returns .908 of narrow-paddle balls and
+passes the wall in 84 of 288 games, greedy play .936 and 157; the
+tests at .25 ask for the midpoint (.922, 121 games) with no serve
+stall. These cells are not gate readings.
 The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
 fault; smoke-run weights were deleted to finish. On November 22 the
