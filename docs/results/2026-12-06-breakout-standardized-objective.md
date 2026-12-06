@@ -269,6 +269,11 @@ mass on serving.
   argmax moved it to. Whether it stalls where the top action stops
   changing the scene (NOOP, or LEFT with the paddle at the wall) was
   not checked.
+- Added after [`U60`](2026-12-06-breakout-standardized-objective-seed6007.md),
+  the same command on seed 6007: its greedy play stalls at the same two
+  checkpoints (3.2M and 3.6M) and not at 2.8M, so late greedy serve
+  stalls go with the two unfrozen standardized runs even though this
+  reading of the sampled policy does not show why.
 
 ## The pauses
 
