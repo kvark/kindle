@@ -230,6 +230,46 @@ within 8 px is the highest of any 96x96 run (`B60` .80, `D60` .78; the
 ball only at contact, and the value's correlation with the life's real
 return is .77 (`D50` .60).
 
+## Post hoc: the policy at the serve
+
+Read on CPU after the report's first version, from sixteen own-play
+dumps of sampled play (`analysis/serve-policy-dumps.txt`,
+`scratch-scripts/serve_policy.py`). A row waits for the serve when the
+ball is not on screen and no serving action has been taken since it
+left; nine of the 18 actions serve, so a uniform policy puts .50 of its
+mass on serving.
+
+| Dump | Waiting rows | Mass on serving actions | Top action does not serve | Top action's mass | Greedy play at that checkpoint |
+|---|---:|---:|---:|---:|---|
+| `U50` 3.6M | 304 | .47 | .75 | .19 | stalls (21 of 72 cut) |
+| `D50` 3.6M | 315 | .45 | .76 | .11 | serves |
+| `S50` 3.6M | 235 | .59 | .17 | .26 | serves |
+| `X50` 3.6M | 183 | .70 | .17 | .39 | serves |
+| `L50` 5.2M | 126 | .79 | .02 | .49 | serves |
+| `D60` 3.6M | 219 | .54 | .21 | .15 | serves |
+| `B60` 3.6M | 218 | .59 | .31 | .17 | serves |
+| `R60` 3.6M | 242 | .49 | .61 | .18 | serves |
+| `S60` 3.6M | 269 | .44 | .61 | .24 | stalls (6 of 72 cut) |
+| `L60` 5.2M / 6.34M | 189 / 207 | .67 / .60 | .12 / .25 | .28 / .22 | serves |
+| `F50` 2.8M | 306 | .45 | .95 | .16 | stalls (22 of 72) |
+
+- **No learner has learned to serve decisively.** Over the sixteen
+  dumps the mass on the nine serving actions is .44 to .79 and the top
+  action holds .11 to .49 of the mass (.64 in `N60`, trained with the
+  entropy cut). Sampled play serves within an action or two at that
+  mass; greedy play's serve is the highest point of a nearly flat
+  distribution.
+- `U50`'s policy at the serve is no flatter than `D50`'s (.47 against
+  .45, the top action not serving in .75 and .76 of waiting rows), and
+  `D50`'s greedy play served. The reading gives no sign that the
+  objective or the unfrozen encoder makes the serve worse.
+- The sampled dump does not say which checkpoints stall in greedy play:
+  `D50` and `R60` at 3.6M have a non-serving top action in .61 to .76
+  of waiting rows and served. Greedy play waits in states its own
+  argmax moved it to. Whether it stalls where the top action stops
+  changing the scene (NOOP, or LEFT with the paddle at the wall) was
+  not checked.
+
 ## The pauses
 
 The training unit was frozen four times at the request of another
@@ -257,8 +297,9 @@ to 134 actions per second. No kernel fault line appeared.
   The serve stall is a known failure of greedy play with 18 actions;
   here it grows from none at 2.8M to a third of the games at 3.6M.
   Whether the unfrozen encoder or the objective has a part in that is
-  not known. Sampled play, which training returns measure, is not
-  affected.
+  not known; the policy at the serve is as flat on the frozen recipe
+  (see the post hoc section). Sampled play, which training returns
+  measure, is not affected.
 - By the declaration the "better" band leads to the same command on
   seed 6007 (reference 411.2), to be declared separately. The margin of
   1.6 points does not make that reading safe on its own: a second seed

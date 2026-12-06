@@ -1213,7 +1213,13 @@ the same command on seed 6007 (reference 411.2), declared separately.
 The training unit was frozen four times (416 minutes in all) for
 another project's benchmarks on the card, requested by that project's
 session on the user's behalf over `gpu-7900xt`, and thawed on each
-release; the guard's limit left room for all four.
+release; the guard's limit left room for all four. Post hoc on
+sixteen own-play dumps: at the serve every learner's policy is close
+to flat (.44 to .79 of its mass on the nine serving actions, a uniform
+policy .50; top action .11 to .49), `U50`'s no flatter than `D50`'s,
+so greedy play's serve is the top of a near-flat distribution and
+**a greedy serve stall is not evidence about a training change**; the
+sampled dump does not say which checkpoints stall.
 **Running:**
 [`U60`](docs/experiments/2026-12-06-breakout-standardized-objective-seed6007.md),
 `U50`'s command on seed 6007 (the assistant's design; same root,
