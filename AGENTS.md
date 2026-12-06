@@ -1214,6 +1214,18 @@ The training unit was frozen four times (416 minutes in all) for
 another project's benchmarks on the card, requested by that project's
 session on the user's behalf over `gpu-7900xt`, and thawed on each
 release; the guard's limit left room for all four.
+**Running:**
+[`U60`](docs/experiments/2026-12-06-breakout-standardized-objective-seed6007.md),
+`U50`'s command on seed 6007 (the assistant's design; same root,
+`make_standardized_queue60.py`, `queue-56.json`, guards `guards-56`, 21
+jobs, unit `kindle-breakout-standardized6007-20261206`, launched 14:53
+UTC December 6 under the plain guard; about 7.5 hours of training,
+then cells; the training limit is 86,400 seconds and falls at 14:53
+UTC December 7). Stop rule: under 125 per training game over 0.8M to
+1.2M. Test 1 as for `U50`. Test 2: the level over 2.8M to 3.6M against
+the recipe's 411.2 on this seed (426 or more better, below 396 worse;
+between them the objective is a safe replacement for the freeze that
+adds nothing on the best seed).
 The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
 fault; smoke-run weights were deleted to finish. On November 22 the
