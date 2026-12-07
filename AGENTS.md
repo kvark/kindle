@@ -1277,12 +1277,38 @@ N --acting-temperature T --acting-unimix U` makes a training agent draw
 its environment actions at temperature T with mix U from learner update
 N on (imagination and the actor's loss unchanged; a restored agent
 keeps its learner step, so frozen play of such a checkpoint follows the
-schedule). **Running:** [the same cells without the mix](docs/experiments/2026-12-07-breakout-play-without-uniform-mix.md)
+schedule). [The same cells without the mix](docs/results/2026-12-07-breakout-play-without-uniform-mix.md)
 (`queue-60.json`, 36 cells with `--action-unimix 0` at temperature .1,
-1 and .25, runner copy `atari_vector_c.py`, unit
-`kindle-breakout-nomix-20261207`, launched 00:53 UTC December 7; tests:
-pooled wide-paddle rate .971 or more, 138 of 288 games past the wall at
-.1, no serve stall). These cells are not gate readings.
+1 and .25, runner copy `atari_vector_c.py`, finished 01:34 UTC December
+7, no fault; the assistant's design) pass all three tests: **the 1%
+uniform action mix is the wide paddle's whole gap to greedy play.**
+Without it the wide paddle returns .975 to .977 at every temperature
+(greedy .974; with the mix .968 to .969), and games past the wall of
+288 are 116 at temperature 1 (sampled play with the mix 84), 135 at .25
+and 142 at .1 (greedy 157; bar 138); the narrow paddle is at .912, .930
+and .929 (greedy .935); no game cut, no serve wait over 10 actions. The
+recipe's sampled play loses to greedy play of the same weights for two
+separable reasons: one uniform action in a hundred, and the width of
+the actor's own distribution on the narrow paddle. **Every sampled row
+and training game of the life-terminal recipe's runs carried the mix.**
+These are evaluations of frozen agents drawn another way, not gate
+readings. **Running:** [`T50`](docs/experiments/2026-12-07-breakout-acting-schedule.md),
+`L50`'s training command (held-out seed 5011 on `D60`'s encoder, 5.2M
+actions) with `--acting-drop-update 150000 --acting-temperature 0.1
+--acting-unimix 0`: from the rate cut on the agent itself acts without
+the mix at temperature .1, and frozen "sampled" cells of its
+checkpoints are that own play (the assistant's design, temperature by
+the screen's declared rule; root
+`/x/Temp/kindle-breakout-acting-20261207`, `queue-61.json`, 27 jobs,
+unit `kindle-breakout-acting5011-20261207`, launched 01:46 UTC December
+7, about 11 hours of training, time limit 86,400 s). A twin of `L50`
+through 2.4M. Stop rule: a 400k stretch from 2.8M on below 380 per
+training game. Tests: training return over 4.4M to 5.2M of 464 or more
+(`L50` 445.5; an unchanged learner would train at about 482), greedy
+play at 4.4M to 5.2M against `L50`'s 103 of 216 games past the wall
+(better 124, worse below 82), own play 82 of 216 or more without a
+serve stall. Seed 5011 is in development use: the run cannot meet the
+gate by itself.
 The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
 fault; smoke-run weights were deleted to finish. On November 22 the
@@ -1298,7 +1324,7 @@ the smoke runs' weights and a scratch build cache were deleted (lists in
 `cleanup-20261124/` under the collapse root): 243 GB free afterwards.
 Roots from before November 15 were not thinned, because their audits
 pin file hashes. On November 25 the aligned root's 54 frozen duplicates (4.3 GiB)
-were removed the same way (`cleanup-20261125/` under that root). On November 26 the replay root's 54 (4.1 GiB) followed (`cleanup-20261126/` under that root), and `B60`'s 54 (4.1 GiB) after it (`cleanup-20261126b/`). On November 29 the transplant root's 108 (8.2 GiB) were removed (`cleanup-20261129/` under that root). On November 30 `S60`'s 54 (4.1 GiB) followed (`cleanup-20261130/`). `P60`'s 54 (4.1 GiB) went the same day (`cleanup-20261130b/`). On December 5 `L50`'s 57 (4.3 GiB) followed (`cleanup-20261205/`; the six copies in the fault-evidence folder were left), and `L60`'s 90 (6.8 GiB) after it (`cleanup-20261205b/`). On December 6 `U50`'s 54 (4.1 GiB) went the same way (`cleanup-20261206/` under the standardized root). `U60`'s 54 (4.1 GiB) followed (`cleanup-20261206b/`). **Check `df` before launching a queue; a run needs
+were removed the same way (`cleanup-20261125/` under that root). On November 26 the replay root's 54 (4.1 GiB) followed (`cleanup-20261126/` under that root), and `B60`'s 54 (4.1 GiB) after it (`cleanup-20261126b/`). On November 29 the transplant root's 108 (8.2 GiB) were removed (`cleanup-20261129/` under that root). On November 30 `S60`'s 54 (4.1 GiB) followed (`cleanup-20261130/`). `P60`'s 54 (4.1 GiB) went the same day (`cleanup-20261130b/`). On December 5 `L50`'s 57 (4.3 GiB) followed (`cleanup-20261205/`; the six copies in the fault-evidence folder were left), and `L60`'s 90 (6.8 GiB) after it (`cleanup-20261205b/`). On December 6 `U50`'s 54 (4.1 GiB) went the same way (`cleanup-20261206/` under the standardized root). `U60`'s 54 (4.1 GiB) followed (`cleanup-20261206b/`). On December 7 the temperature root's 225 (17.1 GiB; the two screens' cells and the smoke) were removed (`cleanup-20261207/` under that root). **Check `df` before launching a queue; a run needs
 about 7 GB, 4 GB of it frozen exports that duplicate the checkpoints.** A `journalctl --since` filter without a date, read after
 midnight, names a future time; use dated filters in queue summaries.
 **On November 18 the user replaced the Breakout gate:** "learned well" is
