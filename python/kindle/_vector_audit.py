@@ -119,6 +119,11 @@ def audit(path):
                   "invalid action temperature")
             check(header["mode"] == "evaluate_sample" and header.get("restored_checkpoint") is not None,
                   "action temperature requires sampled frozen restore")
+        if "action_unimix" in header:
+            unimix = header["action_unimix"]
+            check(type(unimix) in (int, float) and 0 <= unimix < 1, "invalid action unimix")
+            check(header["mode"] == "evaluate_sample" and header.get("restored_checkpoint") is not None,
+                  "action unimix requires sampled frozen restore")
         posterior_mode = header.get("posterior_mode", "sample")
         check(posterior_mode in ("sample", "greedy"), "unknown posterior mode")
         if "actor_posterior_samples" in header:
@@ -126,7 +131,7 @@ def audit(path):
             check(type(samples) is int and 2 <= samples <= 16, "invalid actor posterior sample count")
             check(header["mode"] != "train" and header.get("restored_checkpoint") is not None,
                   "actor posterior averaging requires frozen restore")
-            check(posterior_mode == "sample" and "action_temperature" not in header,
+            check(posterior_mode == "sample" and "action_temperature" not in header and "action_unimix" not in header,
                   "actor posterior averaging requires sampled live posteriors and no action temperature")
         if posterior_mode == "greedy":
             check(header["mode"] != "train" and header.get("restored_checkpoint") is not None,

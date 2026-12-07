@@ -257,6 +257,13 @@ def main():
                         help="fresh CDP: learner update from which the actor entropy scale is multiplied by --actor-entropy-drop-factor")
     parser.add_argument("--actor-entropy-drop-factor", type=float,
                         help="fresh CDP: factor in [0, 1) applied from --actor-entropy-drop-update")
+    parser.add_argument("--acting-drop-update", type=int,
+                        help="fresh CDP: learner update from which environment actions are drawn at --acting-temperature "
+                             "with --acting-unimix; imagination keeps --actor-unimix; frozen play of the checkpoints follows")
+    parser.add_argument("--acting-temperature", type=float,
+                        help="fresh CDP: action softmax temperature in (0, 1] from --acting-drop-update")
+    parser.add_argument("--acting-unimix", type=float,
+                        help="fresh CDP: uniform mix in [0, 1) of the acting distribution from --acting-drop-update")
     parser.add_argument("--dynamics-learning-rate", type=float,
                         help="fresh CDP dynamics/posterior/prediction/exploration rate; omitted: 4e-4 scaled with the base rate")
     parser.add_argument("--latent-unimix", type=float,
@@ -281,6 +288,8 @@ def main():
                         help="fresh training only: action selection for experience collection; default sample")
     parser.add_argument("--action-temperature", type=float,
                         help="sampled frozen restore only: positive native action softmax temperature")
+    parser.add_argument("--action-unimix", type=float,
+                        help="sampled frozen restore only: uniform mix in [0, 1) of the acting distribution in place of the agent's own")
     parser.add_argument("--greedy-posterior", action="store_true",
                         help="frozen restore only: use categorical posterior modes independently of action sampling")
     parser.add_argument("--actor-posterior-samples", type=int,
@@ -525,7 +534,7 @@ def main():
             parser.error("actor posterior samples must be between 2 and 16")
         if not args.evaluate or not args.restore:
             parser.error("actor posterior averaging requires frozen restore")
-        if args.greedy_posterior or args.action_temperature is not None:
+        if args.greedy_posterior or args.action_temperature is not None or args.action_unimix is not None:
             parser.error("actor posterior averaging requires sampled live posteriors and no action temperature")
         if not hasattr(kindle.VectorAgent, "set_actor_posterior_samples_for_evaluation"):
             parser.error("native runtime does not support actor posterior averaging")
@@ -536,6 +545,13 @@ def main():
             parser.error("action temperature requires sampled frozen restore")
         if not hasattr(kindle.VectorAgent, "set_action_temperature_for_evaluation"):
             parser.error("native runtime does not support action temperature evaluation")
+    if args.action_unimix is not None:
+        if not 0 <= args.action_unimix < 1:
+            parser.error("action unimix must be in [0, 1)")
+        if not args.evaluate or not args.restore or args.greedy:
+            parser.error("action unimix requires sampled frozen restore")
+        if not hasattr(kindle.VectorAgent, "set_action_unimix_for_evaluation"):
+            parser.error("native runtime does not support action unimix evaluation")
     if args.greedy_posterior:
         if not args.evaluate or not args.restore:
             parser.error("greedy posterior requires frozen restore")
@@ -712,6 +728,9 @@ def main():
     training_options.add("--learning-rate-drop-factor")
     training_options.add("--actor-entropy-drop-update")
     training_options.add("--actor-entropy-drop-factor")
+    training_options.add("--acting-drop-update")
+    training_options.add("--acting-temperature")
+    training_options.add("--acting-unimix")
     training_options.add("--cdp-scale-floor")
     training_options.add("--dynamics-learning-rate")
     training_options.add("--cdp")
@@ -944,6 +963,16 @@ def main():
             parser.error("the actor entropy drop requires fresh CDP, a positive update and a factor in [0, 1)")
         if not getattr(kindle.VectorAgent, "SUPPORTS_ACTOR_ENTROPY_DROP", False):
             parser.error("installed Kindle native module lacks the actor entropy drop")
+    acting_drop = (args.acting_drop_update, args.acting_temperature, args.acting_unimix)
+    if any(value is not None for value in acting_drop):
+        if any(value is None for value in acting_drop):
+            parser.error("acting-drop-update, acting-temperature and acting-unimix are set together")
+        if (not args.cdp or args.acting_drop_update < 1 or not 0 < args.acting_temperature <= 1
+                or not 0 <= args.acting_unimix < 1 or greedy_actions):
+            parser.error("the acting drop requires fresh sampled CDP training, a positive update, "
+                         "a temperature in (0, 1] and a unimix in [0, 1)")
+        if not getattr(kindle.VectorAgent, "SUPPORTS_ACTING_DROP", False):
+            parser.error("installed Kindle native module lacks the acting drop")
     if args.cdp:
         rate_scale = args.learning_rate / 4e-5
         cdp_rates = dict(encoder_learning_rate=6e-6 * rate_scale,
@@ -964,6 +993,10 @@ def main():
         if args.actor_entropy_drop_update is not None:
             cdp_rates["actor_entropy_drop_update"] = args.actor_entropy_drop_update
             cdp_rates["actor_entropy_drop_factor"] = args.actor_entropy_drop_factor
+        if args.acting_drop_update is not None:
+            cdp_rates["acting_drop_update"] = args.acting_drop_update
+            cdp_rates["acting_temperature"] = args.acting_temperature
+            cdp_rates["acting_unimix"] = args.acting_unimix
     if args.cdp_centered and (not args.cdp or args.world_microbatch_size not in (None, args.batch_size)):
         parser.error("centered CDP requires --cdp and full-batch world training")
     if not math.isfinite(args.disagreement_scale) or args.disagreement_scale < 0:
@@ -1225,6 +1258,8 @@ def main():
             agent.use_greedy_posterior_for_evaluation()
         if args.action_temperature is not None:
             agent.set_action_temperature_for_evaluation(args.action_temperature)
+        if args.action_unimix is not None:
+            agent.set_action_unimix_for_evaluation(args.action_unimix)
         if args.actor_posterior_samples is not None:
             agent.set_actor_posterior_samples_for_evaluation(args.actor_posterior_samples)
         started = time.perf_counter()
@@ -1256,6 +1291,7 @@ def main():
                   mode=("evaluate_greedy" if args.greedy else "evaluate_sample") if args.evaluate else "train",
                   **(dict(training_action_mode=args.training_action_mode) if args.training_action_mode is not None else {}),
                   **(dict(action_temperature=args.action_temperature) if args.action_temperature is not None else {}),
+                  **(dict(action_unimix=args.action_unimix) if args.action_unimix is not None else {}),
                   **(dict(posterior_mode="greedy") if args.greedy_posterior else {}),
                   **(dict(actor_posterior_samples=args.actor_posterior_samples) if args.actor_posterior_samples is not None else {}),
                   **(dict(behavior_probe="live-posterior-v1") if args.probe_behavior else {}),

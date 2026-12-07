@@ -91,7 +91,6 @@ pub(super) struct ActingGpu {
     classes: usize,
     actions: usize,
     unimix: f32,
-    actor_unimix: f32,
 }
 
 impl ActingGpu {
@@ -151,7 +150,6 @@ impl ActingGpu {
             classes: shape.classes,
             actions: config.action_count,
             unimix: config.unimix,
-            actor_unimix: config.actor_unimix,
         }
     }
 
@@ -215,6 +213,7 @@ impl ActingGpu {
         mode: ActionMode,
         mask: Option<&[bool]>,
         temperature: f32,
+        unimix: f32,
     ) -> gpu::BufferPiece {
         assert_eq!(draws.len(), self.streams);
         self.wait();
@@ -234,7 +233,7 @@ impl ActingGpu {
             policy.output_buffer(0).unwrap(),
             self.streams,
             self.actions,
-            self.actor_unimix,
+            unimix,
             mode,
             mask.is_some(),
             temperature,

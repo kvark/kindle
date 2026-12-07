@@ -46,6 +46,7 @@ pub(super) struct VectorCore {
     diagnostics: Option<Session>,
     posterior_mode: ActionMode,
     action_temperature: Option<f32>,
+    action_unimix: Option<f32>,
     actor_posterior_average: Option<ActorPosteriorAverage>,
 }
 
@@ -228,6 +229,7 @@ impl VectorCore {
             diagnostics: None,
             posterior_mode: ActionMode::Sample,
             action_temperature: None,
+            action_unimix: None,
             actor_posterior_average: None,
         }
     }
@@ -258,6 +260,20 @@ impl VectorCore {
         Ok(())
     }
 
+    fn set_action_unimix_for_evaluation(&mut self, unimix: f32) -> Result<(), &'static str> {
+        if !(0.0..1.0).contains(&unimix) {
+            return Err("action unimix must be in [0, 1)");
+        }
+        if self.actor_posterior_average.is_some() {
+            return Err("actor posterior averaging cannot combine with action unimix");
+        }
+        if self.streams.iter().any(|stream| stream.active) {
+            return Err("action unimix must be selected before the first observation");
+        }
+        self.action_unimix = Some(unimix);
+        Ok(())
+    }
+
     fn set_actor_posterior_samples_for_evaluation(
         &mut self,
         samples: usize,
@@ -266,7 +282,10 @@ impl VectorCore {
         if self.streams.iter().any(|stream| stream.active) {
             return Err("actor posterior samples must be selected before the first observation");
         }
-        if self.posterior_mode != ActionMode::Sample || self.action_temperature.is_some() {
+        if self.posterior_mode != ActionMode::Sample
+            || self.action_temperature.is_some()
+            || self.action_unimix.is_some()
+        {
             return Err(
                 "actor posterior averaging requires sampled live posteriors and no action temperature",
             );
@@ -557,12 +576,17 @@ impl VectorCore {
                 ActionMode::Greedy => 0.0,
             })
             .collect();
+        let (temperature, unimix) = self
+            .learner
+            .config
+            .acting_sampling_at(self.learner.learner_step);
         let selected = self.acting.actions(
             &self.policy,
             &draws,
             mode,
             mask,
-            self.action_temperature.unwrap_or(1.0),
+            self.action_temperature.unwrap_or(temperature),
+            self.action_unimix.unwrap_or(unimix),
         );
         let mut actions = vec![0.0; self.streams.len()];
         self.learner
@@ -593,8 +617,8 @@ impl VectorCore {
             "actor posterior averaging is evaluation only"
         );
         assert!(
-            self.action_temperature.is_none(),
-            "action temperature is evaluation only"
+            self.action_temperature.is_none() && self.action_unimix.is_none(),
+            "action temperature and unimix overrides are evaluation only"
         );
         assert_eq!(
             self.posterior_mode,
@@ -707,8 +731,8 @@ impl VectorCore {
             "actor posterior averaging is evaluation only"
         );
         assert!(
-            self.action_temperature.is_none(),
-            "action temperature is evaluation only"
+            self.action_temperature.is_none() && self.action_unimix.is_none(),
+            "action temperature and unimix overrides are evaluation only"
         );
         assert_eq!(
             self.posterior_mode,
@@ -1237,6 +1261,17 @@ impl VectorDreamerAgent {
 
     pub fn action_temperature(&self) -> Option<f32> {
         self.core.action_temperature
+    }
+
+    /// Replace the uniform mix of the acting distribution before the first
+    /// observation. This disables learning for this instance and leaves
+    /// checkpoints unchanged.
+    pub fn set_action_unimix_for_evaluation(&mut self, unimix: f32) -> Result<(), &'static str> {
+        self.core.set_action_unimix_for_evaluation(unimix)
+    }
+
+    pub fn action_unimix(&self) -> Option<f32> {
+        self.core.action_unimix
     }
 
     /// Average conditional actor probabilities over extra posterior draws.
@@ -1881,6 +1916,7 @@ mod tests {
                             mode,
                             masked.then_some(&mask),
                             temperature,
+                            config.actor_unimix,
                         );
                         let mut actions = [0.0; 2];
                         agent

@@ -558,6 +558,20 @@ pub struct DreamerConfig {
     /// Factor in [0, 1) applied from `actor_entropy_drop_update`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_entropy_drop_factor: Option<f32>,
+    /// Learner step from which the vector agent draws environment actions
+    /// at `acting_temperature` with `acting_unimix`, in place of
+    /// temperature one and `actor_unimix`. Imagination and the actor's
+    /// loss keep `actor_unimix`. A restored agent keeps its learner step,
+    /// so frozen play uses the same distribution. Requires both values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_drop_update: Option<u64>,
+    /// Action softmax temperature in (0, 1] from `acting_drop_update`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_temperature: Option<f32>,
+    /// Uniform mix in [0, 1) of the acting distribution from
+    /// `acting_drop_update`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_unimix: Option<f32>,
     /// Optional RSSM (including posterior) and future-predictor learning rate.
     #[serde(default)]
     pub dynamics_learning_rate: Option<f32>,
@@ -700,6 +714,9 @@ impl DreamerConfig {
             learning_rate_drop_factor: None,
             actor_entropy_drop_update: None,
             actor_entropy_drop_factor: None,
+            acting_drop_update: None,
+            acting_temperature: None,
+            acting_unimix: None,
             dynamics_learning_rate: None,
             behavior_learning_rate: None,
             actor_learning_starts: 0,
@@ -881,6 +898,21 @@ impl DreamerConfig {
         ) {
             (Some(update), Some(factor)) if learner_step >= update => self.actor_entropy * factor,
             _ => self.actor_entropy,
+        }
+    }
+
+    /// Temperature and uniform mix of the distribution the vector agent
+    /// draws environment actions from at a learner step.
+    pub fn acting_sampling_at(&self, learner_step: u64) -> (f32, f32) {
+        match (
+            self.acting_drop_update,
+            self.acting_temperature,
+            self.acting_unimix,
+        ) {
+            (Some(update), Some(temperature), Some(unimix)) if learner_step >= update => {
+                (temperature, unimix)
+            }
+            _ => (1.0, self.actor_unimix),
         }
     }
 
@@ -1636,6 +1668,21 @@ impl DreamerConfig {
                     .into(),
             );
         }
+        if self.acting_drop_update.is_some() != self.acting_temperature.is_some()
+            || self.acting_drop_update.is_some() != self.acting_unimix.is_some()
+            || self.acting_drop_update.is_some_and(|update| update == 0)
+            || self
+                .acting_temperature
+                .is_some_and(|value| !(value.is_normal() && value > 0.0 && value <= 1.0))
+            || self
+                .acting_unimix
+                .is_some_and(|value| !(0.0..1.0).contains(&value))
+        {
+            return Err(
+                "acting_drop_update must be positive, acting_temperature in (0, 1] and acting_unimix in [0, 1), set together"
+                    .into(),
+            );
+        }
         for (name, rate) in [
             ("behavior_learning_rate", self.behavior_learning_rate),
             ("encoder_learning_rate", self.encoder_learning_rate),
@@ -2307,6 +2354,44 @@ mod tests {
         assert!(sharper.check().is_ok());
         sharper.actor_entropy_drop_update = Some(0);
         assert!(sharper.check().is_err());
+        assert!(
+            serde_json::to_value(&config)
+                .unwrap()
+                .get("acting_drop_update")
+                .is_none()
+        );
+        assert_eq!(
+            config.acting_sampling_at(150_000),
+            (1.0, config.actor_unimix)
+        );
+        let mut quiet = config.clone();
+        quiet.actor_unimix = 0.01;
+        quiet.acting_drop_update = Some(150_000);
+        assert!(quiet.check().is_err());
+        quiet.acting_temperature = Some(0.5);
+        assert!(quiet.check().is_err());
+        quiet.acting_unimix = Some(0.0);
+        assert!(quiet.check().is_ok());
+        assert_eq!(quiet.acting_sampling_at(149_999), (1.0, 0.01));
+        assert_eq!(quiet.acting_sampling_at(150_000), (0.5, 0.0));
+        let json = serde_json::to_vec(&quiet).unwrap();
+        assert_eq!(
+            quiet,
+            serde_json::from_slice::<DreamerConfig>(&json).unwrap()
+        );
+        for temperature in [0.0, -1.0, 1.5, f32::NAN, f32::INFINITY] {
+            quiet.acting_temperature = Some(temperature);
+            assert!(quiet.check().is_err());
+        }
+        quiet.acting_temperature = Some(1.0);
+        assert!(quiet.check().is_ok());
+        for unimix in [-0.1, 1.0, f32::NAN] {
+            quiet.acting_unimix = Some(unimix);
+            assert!(quiet.check().is_err());
+        }
+        quiet.acting_unimix = Some(0.01);
+        quiet.acting_drop_update = Some(0);
+        assert!(quiet.check().is_err());
         for rate in [0.0, -1.0, f32::INFINITY, f32::NAN] {
             let mut invalid = config.clone();
             invalid.encoder_learning_rate = Some(rate);

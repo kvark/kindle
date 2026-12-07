@@ -126,6 +126,11 @@ impl PyVectorAgent {
     #[classattr]
     const SUPPORTS_ACTOR_ENTROPY_DROP: bool = true;
 
+    /// `acting_drop_update` with `acting_temperature` and `acting_unimix`,
+    /// and `set_action_unimix_for_evaluation`.
+    #[classattr]
+    const SUPPORTS_ACTING_DROP: bool = true;
+
     /// `cdp_scale_floor`: centered CDP with every dimension scaled by its batch deviation.
     #[classattr]
     const SUPPORTS_CDP_SCALE_FLOOR: bool = true;
@@ -209,6 +214,12 @@ impl PyVectorAgent {
     fn set_action_temperature_for_evaluation(&mut self, temperature: f32) -> PyResult<()> {
         self.inner
             .set_action_temperature_for_evaluation(temperature)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn set_action_unimix_for_evaluation(&mut self, unimix: f32) -> PyResult<()> {
+        self.inner
+            .set_action_unimix_for_evaluation(unimix)
             .map_err(PyValueError::new_err)
     }
 
@@ -365,6 +376,9 @@ impl PyVectorAgent {
             return Err(PyValueError::new_err(
                 "action temperature is evaluation only",
             ));
+        }
+        if self.inner.action_unimix().is_some() {
+            return Err(PyValueError::new_err("action unimix is evaluation only"));
         }
         if self.inner.actor_posterior_samples().is_some() {
             return Err(PyValueError::new_err(

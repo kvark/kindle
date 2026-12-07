@@ -319,9 +319,14 @@ fn posterior_average_native_values_state_rng_and_frozen_guards() {
             };
             expected_actions.push(chosen as f32);
         }
-        let buffer = average
-            .acting
-            .actions(&average.policy, &policy_draws, mode, mask, 1.0);
+        let buffer = average.acting.actions(
+            &average.policy,
+            &policy_draws,
+            mode,
+            mask,
+            1.0,
+            config.actor_unimix,
+        );
         let mut selected = vec![0.0; 2];
         average
             .learner
