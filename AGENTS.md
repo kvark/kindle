@@ -1329,6 +1329,24 @@ record; the assistant's own reads of the journal and of the training
 log were running then), and the 18 remaining cells ran as
 `queue-61b`. **While cells run under the guard, do not read the whole
 kernel journal or grep the training log.**
+**Running:** [`T80`](docs/experiments/2026-12-07-breakout-recipe-fresh-seed-long.md),
+`T50`'s training command on fresh seed 8017 with `--steps 6800000` and
+a checkpoint every 200,000 actions: the recipe as it now stands
+(`D60`'s encoder transplanted and frozen, byte replay, rate cut and
+acting schedule from update 150,000) at the length `L60` was meant to
+reach (the assistant's design; same root, `queue-63.json`, 57 jobs,
+guards `guards-63`, unit `kindle-breakout-fresh8017-20261207`, launched
+13:06 UTC December 7, about 13.5 hours of training, time limit 86,400
+s, then cells at 5.2M to 6.8M on the standard cohorts and at 5.6M to
+6.8M on three new ones, 4000818181, 4000929293 and 4000131415). Stop
+rules: 0.8M to 1.2M below 250 per training game; a 400k stretch from
+2.8M on below 380. Tests: the level over 4.4M to 5.2M against `T50`'s
+521.0 (repeats 489 to 553), the gain from 4.4M-5.2M to 6.0M-6.8M
+(rising 32 or more), and a **pre-declared gate reading** on the four
+late checkpoints: own play past the wall in 311 of 576 games or more,
+in more than half on each cohort set and at three of the four
+checkpoints, own and greedy play pooled in more than half, no cut game
+or serve stall; anything else is not at the gate's level.
 The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
 fault; smoke-run weights were deleted to finish. On November 22 the
@@ -1344,7 +1362,7 @@ the smoke runs' weights and a scratch build cache were deleted (lists in
 `cleanup-20261124/` under the collapse root): 243 GB free afterwards.
 Roots from before November 15 were not thinned, because their audits
 pin file hashes. On November 25 the aligned root's 54 frozen duplicates (4.3 GiB)
-were removed the same way (`cleanup-20261125/` under that root). On November 26 the replay root's 54 (4.1 GiB) followed (`cleanup-20261126/` under that root), and `B60`'s 54 (4.1 GiB) after it (`cleanup-20261126b/`). On November 29 the transplant root's 108 (8.2 GiB) were removed (`cleanup-20261129/` under that root). On November 30 `S60`'s 54 (4.1 GiB) followed (`cleanup-20261130/`). `P60`'s 54 (4.1 GiB) went the same day (`cleanup-20261130b/`). On December 5 `L50`'s 57 (4.3 GiB) followed (`cleanup-20261205/`; the six copies in the fault-evidence folder were left), and `L60`'s 90 (6.8 GiB) after it (`cleanup-20261205b/`). On December 6 `U50`'s 54 (4.1 GiB) went the same way (`cleanup-20261206/` under the standardized root). `U60`'s 54 (4.1 GiB) followed (`cleanup-20261206b/`). On December 7 the temperature root's 225 (17.1 GiB; the two screens' cells and the smoke) were removed (`cleanup-20261207/` under that root). **Check `df` before launching a queue; a run needs
+were removed the same way (`cleanup-20261125/` under that root). On November 26 the replay root's 54 (4.1 GiB) followed (`cleanup-20261126/` under that root), and `B60`'s 54 (4.1 GiB) after it (`cleanup-20261126b/`). On November 29 the transplant root's 108 (8.2 GiB) were removed (`cleanup-20261129/` under that root). On November 30 `S60`'s 54 (4.1 GiB) followed (`cleanup-20261130/`). `P60`'s 54 (4.1 GiB) went the same day (`cleanup-20261130b/`). On December 5 `L50`'s 57 (4.3 GiB) followed (`cleanup-20261205/`; the six copies in the fault-evidence folder were left), and `L60`'s 90 (6.8 GiB) after it (`cleanup-20261205b/`). On December 6 `U50`'s 54 (4.1 GiB) went the same way (`cleanup-20261206/` under the standardized root). `U60`'s 54 (4.1 GiB) followed (`cleanup-20261206b/`). On December 7 the temperature root's 225 (17.1 GiB; the two screens' cells and the smoke) were removed (`cleanup-20261207/` under that root). `T50`'s 93 (7.1 GiB) followed (`cleanup-20261207/` under the acting root). **Check `df` before launching a queue; a run needs
 about 7 GB, 4 GB of it frozen exports that duplicate the checkpoints.** A `journalctl --since` filter without a date, read after
 midnight, names a future time; use dated filters in queue summaries.
 **On November 18 the user replaced the Breakout gate:** "learned well" is
