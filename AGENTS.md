@@ -1254,16 +1254,35 @@ two earlier probes of each run are `queue-57-probes.json`, post hoc),
 not explained: **one probe reading of an unfrozen run is not a level.**
 The gate is not met. Not run: a standardized-grown encoder as the
 donor of a restarted agent.
-**Running:** [an evaluation-only temperature screen](docs/experiments/2026-12-06-breakout-tempered-play-long-runs.md)
+[An evaluation-only temperature screen](docs/results/2026-12-07-breakout-tempered-play-long-runs.md)
 on the long runs' late checkpoints (the assistant's design; root
 `/x/Temp/kindle-breakout-temperature-20261206`, `queue-58.json`, 36
-sampled cells, unit `kindle-breakout-temperature-20261206`, launched
-23:54 UTC December 6): `L60` at 6.0M and 6.34M and `L50` at 4.8M and
-5.2M with `--action-temperature` .25, .1 and .5. On those four
-checkpoints sampled play returns .908 of narrow-paddle balls and
-passes the wall in 84 of 288 games, greedy play .936 and 157; the
-tests at .25 ask for the midpoint (.922, 121 games) with no serve
-stall. These cells are not gate readings.
+sampled cells, finished 00:40 UTC December 7, no fault; `L60` at 6.0M
+and 6.34M and `L50` at 4.8M and 5.2M with `--action-temperature` .25,
+.1 and .5) fails two of its three tests at .25: **a lower temperature
+recovers the narrow paddle and not the wide one.** Narrow-paddle balls
+returned: .908 sampled, .920 / .915 / .929 at .5 / .25 / .1, .935
+greedy (bar at .25: .922); games past the wall of 288: 84, 116 / 110 /
+119, 157 (bar 121); wide paddle .969, .968 to .969, .974; no game cut
+and no serve wait over 10 actions. Every sampled and tempered cell
+keeps the recipe's 1% uniform action mix (applied after the
+temperature), which greedy play does not have: the untested candidate
+for the .006 that remains on each paddle. Built for it on December 7
+(commit `1ceaa242`; **extension rebuilt, sha256 prefix `e58d51c6`**,
+the binary before it kept in `build/` under the root; both options are
+off unless set, and the unchanged recipe reproduces its reference smoke
+record for record and tensor for tensor): `--action-unimix U` replaces
+the uniform mix in a sampled frozen restore, and `--acting-drop-update
+N --acting-temperature T --acting-unimix U` makes a training agent draw
+its environment actions at temperature T with mix U from learner update
+N on (imagination and the actor's loss unchanged; a restored agent
+keeps its learner step, so frozen play of such a checkpoint follows the
+schedule). **Running:** [the same cells without the mix](docs/experiments/2026-12-07-breakout-play-without-uniform-mix.md)
+(`queue-60.json`, 36 cells with `--action-unimix 0` at temperature .1,
+1 and .25, runner copy `atari_vector_c.py`, unit
+`kindle-breakout-nomix-20261207`, launched 00:53 UTC December 7; tests:
+pooled wide-paddle rate .971 or more, 138 of 288 games past the wall at
+.1, no serve stall). These cells are not gate readings.
 The first queue stopped at job 9 of 23 on a **full disk**
 (`/` at 100%; another project's run directory holds 935 GB), not a GPU
 fault; smoke-run weights were deleted to finish. On November 22 the
