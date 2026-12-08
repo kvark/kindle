@@ -55,6 +55,10 @@ under its acting schedule) and greedy.
 | B: `T80` mean, 4.0M to 5.2M | greedy | 288 | 178 (61.8%) | 471 | 578.8 | 77 | 21 | 305 | 1.22 |
 | E: `T50` mean, 4.0M to 5.2M | own play | 288 | 179 (62.2%) | 461.5 | 570.7 | 71 | 17 | 78 | 1.23 |
 | E: `T50` mean, 4.0M to 5.2M | greedy | 288 | 176 (61.1%) | 452.5 | 544.7 | 56 | 9 | 70 | 1.32 |
+| P8: `T80` at 5.2M | own play | 144 | 79 (54.9%) | 442 | 540.6 | | 3 | | 1.37 |
+| P8: `T80` at 5.2M | greedy | 144 | 86 (59.7%) | 442 | 524.8 | | 5 | | 1.28 |
+| P5: `T50` at 5.2M | own play | 144 | 56 (38.9%) | 428 | 492.0 | | 4 | | 1.52 |
+| P5: `T50` at 5.2M | greedy | 144 | 61 (42.4%) | 429 | 486.4 | | 3 | | 1.51 |
 
 Games past 432 of 24 (median) by cohort:
 
@@ -107,9 +111,19 @@ lowest is 270.
 - The means move into contact as often as their parents (a move among
   the last two actions in .59 to .67 of descents).
 
-The control arms (P8 and P5, the two 5.2M parents on the first six
-cohorts) were still running when this was written, 5 of their 24 cells
-done; their rows are added below when they finish.
+**Against their 5.2M parents on the same six cohorts** (288 games
+each, own play and greedy pooled): `T80`'s mean passes the wall in 190
+games against the parent's 165 (difference 25, standard error 11.6;
+medians 480.5 against 442), `T50`'s mean in 180 against 117 (difference
+63, standard error 11.7; medians 457.5 against 428). `T80`'s 5.2M
+checkpoint is one of that run's best (57% of its games here and 57%
+of its 72 own-play games on the standard cohorts, against 40% to 56%
+for the run's four later checkpoints); `T50`'s is at its run's usual
+level. One greedy game of `T80`'s
+parent is cut at the action cap at 408 points; no game of a mean is cut
+below 864. (The control rows were added at 08:59 UTC, when
+`queue-65b.json` finished; the first version of this report was
+written with 5 of their 24 cells done.)
 
 ## Reading
 
@@ -117,7 +131,9 @@ Against the parents' earlier readings (48% of games past the first
 wall, medians of 431), averaging the checkpoints the recipe already
 keeps is worth 13 to 20 points of games and 10 to 46 points of median,
 on three means of two runs and eighteen cohorts, twelve of them never
-used before; the paired controls follow. The recipe's play was held under
+used before; against the 5.2M parents on the same cohorts it is worth
+9 and 22 points of games, less where the single checkpoint happens to
+be a good one. The recipe's play was held under
 its level by the scatter of its own weights after the rate cut; the
 mean of four to seven checkpoints removes most of it. With the mean
 both learners meet conditions written in advance that put one half
