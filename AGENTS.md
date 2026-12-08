@@ -1433,6 +1433,21 @@ and `L50` were in sampled play (.969 and .908; 27% to 29% of games past
 the wall). **The gate-level reading holds for own play and greedy play
 only; which play the gate asks for is the user's to say, and until then
 the gate is not met.**
+Post hoc on CPU ([note](docs/results/2026-12-08-breakout-planner-uniform-mix.md)):
+**the gate's own planner is not at the gate's level under that mix.**
+`narrow_oracle2.py` with one action in a hundred replaced by a uniform
+draw (`scratch-scripts/narrow_oracle2_mix.py` in the acting root; with
+the mix off it repeats the saved games exactly) has a median of 426
+and passes the wall in 19 of 40 games, returning .975 wide and .927
+narrow; without the mix, over the gate's 20 games and 20 on new seeds,
+27 of 40 with a median of 504 and a mean of 608, .985 and .938 (the
+gate's 437 was the median of 20 games, 11 past the wall; the 20 new
+games have 16 past it and a median of 780.5). The mix costs the planner
+.010 on each paddle and 20 points of games (standard error 10.8). The
+averaged agents' own play is at the planner's rates without the mix
+(.981 to .983 and .938 to .941), and their sampled play is at the
+planner-with-mix's rate on the wide paddle (.970 to .974) and .017
+below it on the narrow one, the actor's width at temperature one.
 **Running:** [`Q90`](docs/experiments/2026-12-08-breakout-averaged-recipe-new-seed.md),
 the whole procedure on seed 9029, never used (the assistant's design;
 acting root): `queue-66.json` (one job, guards `guards-66`, unit
