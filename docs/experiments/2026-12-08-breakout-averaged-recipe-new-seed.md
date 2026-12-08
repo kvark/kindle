@@ -122,3 +122,30 @@ sampled play: one in four for each mean.
 - The mean is one set of weights per run; the reading is over more
   games, not over several checkpoints.
 - The parent control is one checkpoint on half the cohorts.
+
+## Amendment, 20:02 UTC December 8: the guard for the remaining cells
+
+Written after 17 of `queue-67.json`'s 42 cells had run and before any
+of the other 25; it changes no cell, cohort, test or bar.
+
+The host guard refused the eighteenth job at 19:58 UTC with "kernel
+journal limit reached; coverage is incomplete". Before each job it
+reads the boot's whole kernel journal, at most 50,001 records; this
+boot, up since December 2, has 50,071 (the card logs 27 lines at every
+runtime resume, about two resumes per cell). No record of the boot
+matches the guard's fault patterns, and the job's process was never
+started. The same growth explains the two "probe timed out" stops of
+December 7 and 8: the read had a 3-second limit.
+
+The remaining 25 cells (`make_remaining_queue67b.py`, `queue-67b.json`,
+guards `guards-67b`) run under `run_gpu_queue_longboot.py`, which uses
+`gpu_host_guard_longboot.py`: the same guard, unchanged, with the
+baseline read enlarged to 1,000,001 records, 30 seconds and 1 GiB.
+Every record of the boot is still parsed and matched against the same
+fault patterns, the read still refuses at its bound, and the reads made
+while a job runs keep their limits. Checked before use on synthetic
+journals (a fault record older than the last 50,001 is refused; clean
+journals pass; both bounds refuse) and on the live boot (passes in
+1.1 s). `gpu_guard.py`, `gpu_host_guard.py` and `run_gpu_queue.py` are
+not changed. The assistant's decision, not reviewed by the user; the
+rule that a fault on this boot needs the user's review stands.
