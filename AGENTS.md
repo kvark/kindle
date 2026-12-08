@@ -1465,6 +1465,12 @@ Stop rules: below 250 per training game over 0.8M to 1.2M, or below
 380 over a 400,000-action stretch from 2.8M on. Its gate reading is the
 four conditions above on the mean's 576 games; test 3 asks the same of
 sampled play (median 437 and 84 of 144).
+The first stop rule is clear (357.4 per training game over 0.8M to
+1.2M; `T80` 336.3, `T50` 340.5). Declared to follow `queue-67`, by
+hand: [the means sampled from the actor at temperature one without the
+mix](docs/experiments/2026-12-08-breakout-averaged-means-actor-distribution.md)
+(`make_nomix_queue68.py` for `queue-68.json`, 12 or 18 cells, guards
+`guards-68`; the same bars as test 3).
 Post hoc on CPU the same day
 ([readings](docs/results/2026-12-08-breakout-lost-ball-plan-readings.md)):
 emulator replays of `T80`'s own play under fresh sticky draws show
