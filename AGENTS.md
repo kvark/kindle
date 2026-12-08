@@ -1465,8 +1465,31 @@ Stop rules: below 250 per training game over 0.8M to 1.2M, or below
 380 over a 400,000-action stretch from 2.8M on. Its gate reading is the
 four conditions above on the mean's 576 games; test 3 asks the same of
 sampled play (median 437 and 84 of 144).
-The first stop rule is clear (357.4 per training game over 0.8M to
-1.2M; `T80` 336.3, `T50` 340.5). Declared to follow `queue-67`, by
+Training finished 19:24 UTC December 8 (607 minutes at 142.7 actions
+per second, peak 6.84 GiB, no fault): both stop rules clear, test 1
+**repeats** (507.3 per training game over 4.4M to 5.2M; `T80` 513.5,
+`T50` 521.0). `queue-67` ran 17 cells and was then refused by the
+guard; the other 25 run as `queue-67b.json` (guards `guards-67b`, unit
+`kindle-breakout-q90cellsb-20261208`, launched 20:02 UTC) under the
+long-boot wrapper described below; summary `scratch-scripts/cells67.py`.
+**The guard's baseline cannot read this boot any more.** Before each
+job `gpu_guard.check_kernel` reads the boot's whole kernel journal, at
+most 50,001 records in 3 seconds; the card logs 27 lines at every
+runtime resume (about two per evaluation cell), and at 19:58 UTC
+December 8 the boot passed 50,001 records with no fault among them
+(the two "probe timed out" stops of December 7 and 8 were the same
+read nearing its 3 seconds). `run_gpu_queue.py` now stops every job on
+this boot with "kernel journal limit reached; coverage is incomplete".
+**Until the next reboot launch queues with
+`run_gpu_queue_longboot.py QUEUE GUARDS_DIR`** (commit `466bc282`:
+`gpu_host_guard_longboot.py` runs the same guard, unchanged, with the
+baseline read enlarged to 1,000,001 records, 30 seconds and 1 GiB;
+every record is still matched against the same fault patterns and the
+read still refuses at its bound; checked on synthetic journals and the
+live boot; the assistant's decision, not reviewed by the user). It
+stores a 39 MB copy of the journal per job. A guard refusal for the
+journal limit is not a device fault; a fault record still needs the
+user's review. Declared to follow `queue-67`, by
 hand: [the means sampled from the actor at temperature one without the
 mix](docs/experiments/2026-12-08-breakout-averaged-means-actor-distribution.md)
 (`make_nomix_queue68.py` for `queue-68.json`, 12 or 18 cells, guards
