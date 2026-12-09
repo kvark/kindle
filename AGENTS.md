@@ -1480,17 +1480,31 @@ costs the planner (.007 to .008 wide, .009 to .015 narrow); the
 temperature's part is the narrow paddle (.919 to .925 at temperature
 one against .938 to .941 in own play; wide within .005). The level is
 reached only at the acting schedule's temperature or greedily.
-**Declared December 9, not launched:**
-[a screen of `N60` and `D60` at temperature one without the mix](docs/experiments/2026-12-09-breakout-entropy-cut-actor-distribution.md)
-(evaluation only, the assistant's design; acting root,
-`make_entropy_nomix_queue69.py`, `queue-69.json`, 54 cells, guards
-`guards-69`, outputs under `cells69/`, about two hours): whether a
-policy trained with a tenth of the entropy coefficient plays at
-temperature one as it plays greedily, which would make the entropy cut
-the way to close the temperature's part. The Meganeura session holds
-the card and the CPU until about 12:00 UTC December 9 (asked at 05:04
-UTC, when nothing of Kindle's was running); launch by hand after its
-release message and a dated fault check of the kernel log.
+[`N60` and `D60` at temperature one without the mix](docs/results/2026-12-09-breakout-entropy-cut-actor-distribution.md)
+(evaluation only, the assistant's design; acting root, `queue-69.json`
+then `queue-69b.json`, 54 cells under `cells69/`, 08:54 to 10:49 UTC
+December 9, no fault; three checkpoints and six cohorts, 432 games per
+run and play) pass test 1 and read "closes" on test 2: the plain run
+passes the wall in 126 games at temperature one against 166 greedy
+(narrow paddle .908 against .921), and `N60`, trained with a tenth of
+the entropy coefficient, in 142 against 132 (.912 against .915). **The
+entropy cut makes the two plays alike, mostly by lowering greedy
+play:** `N60` is 16 games above `D60` at temperature one (standard
+error 13.6) and 34 below it in greedy play (13.9), on both cohort sets
+and at every checkpoint of the new cohorts. The mix costs both runs
+.007 wide and .008 to .010 narrow. The Meganeura session had the card
+from 05:05 to 08:54 UTC and again from 08:58 to 09:29 (queue runner
+held between jobs); the guard stopped job 23 at 10:01 UTC on a
+journal read over its 3-second limit (no fault; partial files in
+`cells69/interrupted-69/`). **Declared next, by hand:**
+[the means of `N60`'s and `D60`'s three late checkpoints at temperature one and greedy](docs/experiments/2026-12-09-breakout-entropy-cut-averaged-agents.md)
+(`average_checkpoints.py` into `averaged/D60-mean-2800k-3600k-3` and
+`averaged/N60-mean-2800k-3600k-3`, `make_mean_queue70.py`,
+`queue-70.json`, 36 cells under `cells70/`, guards `guards-70`, about
+75 minutes; summary `scratch-scripts/cells70.py`): whether a mean of
+sharp policies plays at temperature one as the plain mean plays
+greedily. Only "has a prospect" leads to the recipe run with the
+entropy cut, under its own declaration.
 **The guard's baseline cannot read this boot any more.** Before each
 job `gpu_guard.check_kernel` reads the boot's whole kernel journal, at
 most 50,001 records in 3 seconds; the card logs 27 lines at every
