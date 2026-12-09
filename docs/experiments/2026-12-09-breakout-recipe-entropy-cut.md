@@ -145,3 +145,27 @@ seven in ten.
   what the cut does to the learner there has not been seen.
 - The training return is the agent's own play and says nothing about
   play at temperature one.
+
+## Amendment, 16:59 UTC December 9: the first launch was stopped by another project's use of the card; relaunch unchanged
+
+The first launch (`queue-71.json`, guards `guards-71`, 12:34 UTC) ended
+at 16:55:50 UTC at action 2,251,456, before the entropy cut takes
+effect (update 150,000, action 2.4M). The runner's memory-headroom
+check stopped it: another project's model server started on the card
+at 16:54:24 UTC and took about 11.5 GiB, which left the trainer (7.0
+GiB) 1,919 MiB of headroom against its declared 2,048. No kernel fault
+record; not a device fault. Nothing of the experiment was read.
+
+What the stopped run shows: its 1,273 training games through action
+2,250,832 are `Q90`'s game for game, and its eleven checkpoints
+(200,000 to 2.2M) equal `Q90`'s tensor for tensor. Its directory, its
+games and the check are kept under `stopped-N90-20261209-1655/` in the
+root.
+
+The run is relaunched unchanged when the card has room: the same job
+(`make_relaunch_queue71b.py` copies it from `queue-71.json` and reads
+the host block again), `queue-71b.json`, guards `guards-71b`. Tests,
+bars, cells and predictions are as declared. The headroom stays at
+2,048 MiB; if the other project keeps its server up, the launch waits
+for it or for an arrangement with its session, and the arrangement is
+reported.

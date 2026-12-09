@@ -1524,6 +1524,16 @@ exists). Main test: the mean at temperature one without the mix at the
 gate's level (median 437, 161 of 288, both cohort halves, no cut game);
 beside it the lift over `Q90`'s mean (+24 games of 288) and whether own
 play holds.
+**The first launch was stopped at action 2,251,456 (16:55 UTC), before
+the entropy cut takes effect:** another project's model server
+(`llama-server` from `mind-games`, started 16:54 UTC) took about 11.5
+GiB of the card and left the trainer 1,919 MiB against its declared
+2,048, so the runner's headroom check ended it; no kernel fault. Its
+games and eleven checkpoints equal `Q90`'s exactly; its files are under
+`stopped-N90-20261209-1655/`. **Relaunch unchanged when the card has
+room** (`make_relaunch_queue71b.py`, `queue-71b.json`, guards
+`guards-71b`; the declaration's amendment); the other project's session
+("Gemma Plays on Rubik") was asked how long it needs the card.
 **The guard's baseline cannot read this boot any more.** Before each
 job `gpu_guard.check_kernel` reads the boot's whole kernel journal, at
 most 50,001 records in 3 seconds; the card logs 27 lines at every
