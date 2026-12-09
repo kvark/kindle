@@ -80,6 +80,11 @@ to .979 on every mean.
   agrees with the earlier reading on this recipe that a mean of
   checkpoints after the rate cut adds nothing. Why the sharp run gains
   so much more is not explained.
+  Post hoc (`analysis/weight-walk70.txt`): it is not that the sharp
+  run's weights move farther. Both runs' actors move .064 of their norm
+  between neighbouring checkpoints and .091 to .094 over 800,000
+  actions, and each parent is .029 to .049 from its run's mean; the
+  critics and world models move alike too.
 - At temperature one the sharp mean reaches 400 in .917 of games where
   the other three cells are at .833 to .852.
 - For scale, not a comparison: the recipe's three averaged agents (the
