@@ -1530,10 +1530,17 @@ the entropy cut takes effect:** another project's model server
 GiB of the card and left the trainer 1,919 MiB against its declared
 2,048, so the runner's headroom check ended it; no kernel fault. Its
 games and eleven checkpoints equal `Q90`'s exactly; its files are under
-`stopped-N90-20261209-1655/`. **Relaunch unchanged when the card has
-room** (`make_relaunch_queue71b.py`, `queue-71b.json`, guards
-`guards-71b`; the declaration's amendment); the other project's session
-("Gemma Plays on Rubik") was asked how long it needs the card.
+`stopped-N90-20261209-1655/`. **Relaunched unchanged at 17:03 UTC
+December 9** (`make_relaunch_queue71b.py`, `queue-71b.json`, guards
+`guards-71b`, unit `kindle-breakout-n90b-20261209`, milestone checks
+with `scratch-scripts/wait_step71b.sh STEP TAIL_MB`; the declaration's
+amendments) **beside the other project's server**: its session ("Gemma
+Plays on Rubik") restarted the server at a fixed 6.46 GiB plus at most
+2 GiB for its game and will ask before taking more; it is to be told
+when the card is free again (after the cells, about 12 hours). **The
+trainer and each evaluation cell of the byte-replay recipe hold 7.0
+GiB and need 2,048 MiB of headroom, so 9.5 GiB free; a cell of a
+float-replay checkpoint (`D60`, `N60`) holds 15.8 GiB.**
 **The guard's baseline cannot read this boot any more.** Before each
 job `gpu_guard.check_kernel` reads the boot's whole kernel journal, at
 most 50,001 records in 3 seconds; the card logs 27 lines at every

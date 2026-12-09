@@ -169,3 +169,17 @@ bars, cells and predictions are as declared. The headroom stays at
 2,048 MiB; if the other project keeps its server up, the launch waits
 for it or for an arrangement with its session, and the arrangement is
 reported.
+
+## Amendment, 17:03 UTC December 9: relaunched beside the other project's server
+
+The other project's session restarted its server with more of the
+model on the CPU and reported a fixed footprint of 6.46 GiB plus 0.5 to
+2 GiB for its game, at most about 8.5 GiB, which leaves the trainer's
+7.0 GiB and its 2,048 MiB headroom with room to spare; it will ask
+before taking more. On that arrangement the run was relaunched at
+17:03 UTC, unchanged (`queue-71b.json`, guards `guards-71b`, unit
+`kindle-breakout-n90b-20261209`; the job equals the first launch's).
+The card is shared for the run and its cells, so the pace may be below
+the 141 actions per second of a free card; the result does not depend
+on the pace. The milestone checks (`scratch-scripts/wait_step71b.sh`)
+also report the lowest memory headroom seen.
