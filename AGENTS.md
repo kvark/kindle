@@ -1480,6 +1480,17 @@ costs the planner (.007 to .008 wide, .009 to .015 narrow); the
 temperature's part is the narrow paddle (.919 to .925 at temperature
 one against .938 to .941 in own play; wide within .005). The level is
 reached only at the acting schedule's temperature or greedily.
+**Declared December 9, not launched:**
+[a screen of `N60` and `D60` at temperature one without the mix](docs/experiments/2026-12-09-breakout-entropy-cut-actor-distribution.md)
+(evaluation only, the assistant's design; acting root,
+`make_entropy_nomix_queue69.py`, `queue-69.json`, 54 cells, guards
+`guards-69`, outputs under `cells69/`, about two hours): whether a
+policy trained with a tenth of the entropy coefficient plays at
+temperature one as it plays greedily, which would make the entropy cut
+the way to close the temperature's part. The Meganeura session holds
+the card and the CPU until about 12:00 UTC December 9 (asked at 05:04
+UTC, when nothing of Kindle's was running); launch by hand after its
+release message and a dated fault check of the kernel log.
 **The guard's baseline cannot read this boot any more.** Before each
 job `gpu_guard.check_kernel` reads the boot's whole kernel journal, at
 most 50,001 records in 3 seconds; the card logs 27 lines at every
