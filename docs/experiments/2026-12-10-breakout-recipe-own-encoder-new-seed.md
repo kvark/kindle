@@ -127,3 +127,39 @@ recipe's level: one in three. Test 2 all four hold: one in three.
   fresh agents on `D60`'s; `G13`'s own agent is not continued.
 - The reading at temperature one is for the record; it is not part of
   test 2.
+
+## `G13` and its encoder, recorded 10:14 UTC December 10
+
+Written after `G13` finished (10:08 UTC, no fault; 156.8 minutes at
+127.5 actions per second, peak 6.84 GiB) and before any of `H13`'s
+training returns were read (`H13` was at about 50,000 actions). The
+tests above are not changed.
+
+`G13` trains at 11.2, 128.6 and 263.6 per game over its three
+400,000-action stretches (standard errors .5, 6.1 and 8.4; `D60` 6.6,
+109.3 and 249; `B60` 287 and `D50` 159.8 over the last): the seed's
+plain run is with the stronger plain seeds.
+
+Its 1.2M encoder on the 64,000 reference frames, beside the frozen
+plain encoders read the same way (the level is each run's return per
+training game over 2.8M to 3.6M in the plain recipe):
+
+| Encoder | Ball x, px (median) | Ball y, px | Paddle, px | Effective dimensions | Variance-weighted ball share | Level |
+|---|---:|---:|---:|---:|---:|---:|
+| `G13` | 8.4 (4.1) | 7.1 | 1.8 | 215 | .320 | not run |
+| `D60` | 8.0 (4.1) | 6.8 | 1.7 | 323 | .363 | 412 |
+| `B60` | 8.4 (4.1) | 7.6 | 1.8 | 148 | .368 | 410 |
+| `R60` | 9.9 (5.1) | 7.9 | 1.9 | 61 | .258 | 392 |
+| `D22` | 10.6 (5.9) | 8.2 | 2.0 | 354 | .217 | 382 |
+| `D50` | 10.2 (5.2) | 8.5 | 1.8 | 233 | .172 | 364 |
+
+(`D60`'s 1.2M checkpoint, encoded again in the same call as a check of
+the method, gives 311 effective dimensions and .364.) On the readouts
+and on the ball share `G13`'s encoder sits with the two encoders of
+seed 6007 or just below them, and above the three weaker ones; the
+effective dimensions do not order these runs. If the ordering by ball share
+holds for it, `H13` trains a little below the donor recipe's runs and
+above where a run on `D50`'s encoder would. Expectation before the
+data, replacing the odds given above without changing a test: test 1
+at the donor recipe's level (477 or more), one in two; test 2 all four
+conditions, four in ten.
