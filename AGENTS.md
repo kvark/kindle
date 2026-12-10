@@ -1533,7 +1533,32 @@ return rate per descent; one greedy game is cut at the cap in a volley
 at 424. With the 1% mix it passes the wall in 63 of 144 games (`Q90`'s
 mean 48). **By the declaration the entropy cut is closed as a way to
 the gate's level at temperature one and is not added to the recipe;
-the recipe is unchanged, and nothing is declared next.**
+the recipe is unchanged.**
+**Declared and launched by hand 07:31 UTC December 10:**
+[`G13` and `H13`](docs/experiments/2026-12-10-breakout-recipe-own-encoder-new-seed.md),
+the whole procedure from nothing on seed 13007, never used, to test the
+reservation that all three gate-level seeds start on `D60`'s encoder
+(the assistant's design; acting root, `make_scratch_queue73.py`,
+`queue-73.json`, two jobs, guards `guards-73`, unit
+`kindle-breakout-scratch13-20261210`): `G13` is `B60`'s command with
+`--seed 13007 --steps 1200000` (about 2.4 hours; its `final/1200000` is
+the encoder), `H13` is `Q90`'s command with `--seed 13007` and
+`--encoder-transplant` on `G13`'s checkpoint (about 10.3 hours, to
+about 20:30 UTC). Nothing is chosen: `H13` follows whatever `G13`'s
+level. `H13`'s stop rules: below 150 per training game over 0.8M to
+1.2M, or a 400,000-action stretch from 2.8M on below 300
+(`scratch-scripts/episodes73.py RUN TAIL_MB` then
+`train_returns73.py RUN`, with test 1's bar of 477 over 4.4M to 5.2M).
+Then, by hand: the mean of `H13`'s seven checkpoints from 4.0M through
+5.2M (`averaged/H13-mean-4000k-5200k-7`), `make_scratch_cells74.py`
+(written and dry-run) for `queue-74.json` (36 cells on twelve cohorts
+never used, 4000538516 to 4000854400), `scratch-scripts/cells74.py` and
+`replay74.sh`. Main test: `Q90`'s four gate-level conditions on the
+mean's own play and greedy play. Before `H13`'s level is known, the
+CPU readouts of `G13`'s encoder are to be taken (single-frame ball
+readout, effective dimensions, variance-weighted ball share; `D60` 8.0
+px and .363). Both peer sessions were told the card is in use until
+about 21:45 UTC; the Gemma session is to be told when it is free.
 The first launch (12:34 UTC December 9) was stopped at action 2,251,456
 by the runner's headroom check when another project's model server
 (`llama-server` from `mind-games`) took about 11.5 GiB of the card (no
