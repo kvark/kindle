@@ -124,12 +124,13 @@ of the cohorts 73 of 144; no game cut below 864):
   After training: the mean of 4.0M to 5.2M as
   `averaged/U13-mean-4000k-5200k-7`, then `make_standardized_cells79.py`,
   `queue-79.json` (36 cells on `H13`'s cohorts) and `report74.py U13`.
-  **Before the cells:** the Meganeura session has booked the card for
-  about 25 minutes at that boundary (test runs for its PRs 454 and 444
-  and a timed profile; agreed 17:31 and 19:03 UTC December 11).
-  Message it when the trainer has ended, then run nothing on the GPU
-  or the CPU (no averaging either) until it reports the card released.
-  It may run nice-19, memory-capped cargo builds during the training.
+  **Meganeura's tests:** that session asked for about 25 minutes of
+  the card (its PRs 454 and 444 and a timed profile). After the user's
+  instruction it was offered an immediate pause (19:05 UTC December
+  11): freeze on its "ready" message, thaw on its release. If it keeps
+  a part for the boundary before the cells, message it when the
+  trainer has ended and run nothing on the GPU or the CPU until it
+  reports the card released.
   It is the no-code precursor of the architecture lever named to the
   user on December 11 (a live encoder with an information-preserving
   term and a per-location latent loss); the user has not chosen among
@@ -237,8 +238,13 @@ December 11).
   headroom (9.5 GiB free); a float-replay checkpoint's cell holds 15.8
   GiB. Before a launch check the card's users and tell the peer
   sessions (the Meganeura and mind-games sessions book the card over
-  SendMessage and the `gpu-7900xt` ntfy topic); lend the card at job
-  boundaries and run nothing beside their benchmarks.
+  SendMessage and the `gpu-7900xt` ntfy topic) and run nothing beside
+  their benchmarks. **User, December 11: Kindle is not working on
+  performance, so accommodate their smaller requests by pausing the
+  training:** freeze the queue's unit (`systemctl --user freeze UNIT`),
+  confirm to the peer, and `thaw` after its release and a dated
+  kernel-log check. The frozen trainer keeps its VRAM, the job's time
+  limit keeps counting, and the pause is disclosed in the report.
 - Pace on this boot: about 142 actions per second for the recipe
   (5.2M actions in 10.2 hours); a cell takes about two minutes on the
   card. Frozen evaluation also runs on llvmpipe (`VK_DRIVER_FILES` set
