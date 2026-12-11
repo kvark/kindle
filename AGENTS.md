@@ -131,8 +131,9 @@ of the cohorts 73 of 144; no game cut below 864):
   21:54:47 at action 2,538,600 (63 seconds); 22:00:29 to 22:02:20 at
   action 2,583,832 (111 seconds); 22:06:00 to 22:06:52 at action
   2,612,776 (52 seconds); 22:10:30 to 22:13:30 at action 2,641,592
-  (180 seconds). Add later ones here. No booking is left for the
-  boundary before the cells.
+  (180 seconds); 23:47:53 to 23:49:28 at action 3,387,016 (95
+  seconds). Add later ones here. No booking is left for the boundary
+  before the cells.
   It is the no-code precursor of the architecture lever named to the
   user on December 11 (a live encoder with an information-preserving
   term and a per-location latent loss); the user has not chosen among
