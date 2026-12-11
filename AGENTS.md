@@ -111,6 +111,23 @@ of the cohorts 73 of 144; no game cut below 864):
   last 50 points of the first wall, where only .25 to .41 of returns
   score and the pace differs between runs (27 to 36 actions per point
   over 410 to 432).
+- **Running since 16:17 UTC December 11: `U13`**
+  ([declaration](docs/experiments/2026-12-11-breakout-standardized-recipe-seed13007.md)),
+  the recipe from nothing on seed 13007 in one 5.2M run with the
+  standardized objective (`--cdp-scale-floor 0.001`) and no freeze:
+  does an encoder that keeps learning hold the level of the seed's
+  frozen agents (`H13` 156 of 288 in own play; better from 180, worse
+  to 132)? Unit `kindle-breakout-u13-20261211`, `queue-78.json`, guards
+  `guards-78`, about 11 hours. Stop rules: under 100 per training game
+  over 0.8M to 1.2M, or a 400,000-action stretch under 300 from 2.8M on
+  (`scratch-scripts/episodes78.py U13 64`, then `train_returns78.py`).
+  After training: the mean of 4.0M to 5.2M as
+  `averaged/U13-mean-4000k-5200k-7`, then `make_standardized_cells79.py`,
+  `queue-79.json` (36 cells on `H13`'s cohorts) and `report74.py U13`.
+  It is the no-code precursor of the architecture lever named to the
+  user on December 11 (a live encoder with an information-preserving
+  term and a per-location latent loss); the user has not chosen among
+  the levers.
 
 ### What each lever did
 
