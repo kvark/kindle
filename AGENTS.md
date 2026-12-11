@@ -127,8 +127,9 @@ of the cohorts 73 of 144; no game cut below 864):
   **To disclose in the report:** pauses for the Meganeura session's
   runs, at the user's instruction, the unit frozen each time: 19:06:26
   to 19:07:45 UTC December 11 at action 1,293,704 (79 seconds) and
-  19:17:48 to 19:25:41 at action 1,372,360 (473 seconds). Add later
-  ones here. No booking is left for the boundary before the cells.
+  19:17:48 to 19:25:41 at action 1,372,360 (473 seconds); 21:53:44 to
+  21:54:47 at action 2,538,600 (63 seconds). Add later ones here. No
+  booking is left for the boundary before the cells.
   It is the no-code precursor of the architecture lever named to the
   user on December 11 (a live encoder with an information-preserving
   term and a per-location latent loss); the user has not chosen among
