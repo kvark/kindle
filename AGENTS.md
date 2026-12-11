@@ -124,10 +124,11 @@ of the cohorts 73 of 144; no game cut below 864):
   After training: the mean of 4.0M to 5.2M as
   `averaged/U13-mean-4000k-5200k-7`, then `make_standardized_cells79.py`,
   `queue-79.json` (36 cells on `H13`'s cohorts) and `report74.py U13`.
-  **To disclose in the report:** one pause, the unit frozen from
-  19:06:26 to 19:07:45 UTC December 11 at action 1,293,704 (79
-  seconds) for the Meganeura session's test runs, at the user's
-  instruction; no booking is left for the boundary before the cells.
+  **To disclose in the report:** pauses for the Meganeura session's
+  runs, at the user's instruction, the unit frozen each time: 19:06:26
+  to 19:07:45 UTC December 11 at action 1,293,704 (79 seconds) and
+  19:17:48 to 19:25:41 at action 1,372,360 (473 seconds). Add later
+  ones here. No booking is left for the boundary before the cells.
   It is the no-code precursor of the architecture lever named to the
   user on December 11 (a live encoder with an information-preserving
   term and a per-location latent loss); the user has not chosen among
