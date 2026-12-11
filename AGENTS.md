@@ -124,13 +124,10 @@ of the cohorts 73 of 144; no game cut below 864):
   After training: the mean of 4.0M to 5.2M as
   `averaged/U13-mean-4000k-5200k-7`, then `make_standardized_cells79.py`,
   `queue-79.json` (36 cells on `H13`'s cohorts) and `report74.py U13`.
-  **Meganeura's tests:** that session asked for about 25 minutes of
-  the card (its PRs 454 and 444 and a timed profile). After the user's
-  instruction it was offered an immediate pause (19:05 UTC December
-  11): freeze on its "ready" message, thaw on its release. If it keeps
-  a part for the boundary before the cells, message it when the
-  trainer has ended and run nothing on the GPU or the CPU until it
-  reports the card released.
+  **To disclose in the report:** one pause, the unit frozen from
+  19:06:26 to 19:07:45 UTC December 11 at action 1,293,704 (79
+  seconds) for the Meganeura session's test runs, at the user's
+  instruction; no booking is left for the boundary before the cells.
   It is the no-code precursor of the architecture lever named to the
   user on December 11 (a live encoder with an information-preserving
   term and a per-location latent loss); the user has not chosen among
