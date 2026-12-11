@@ -125,10 +125,11 @@ of the cohorts 73 of 144; no game cut below 864):
   `averaged/U13-mean-4000k-5200k-7`, then `make_standardized_cells79.py`,
   `queue-79.json` (36 cells on `H13`'s cohorts) and `report74.py U13`.
   **Before the cells:** the Meganeura session has booked the card for
-  about 10 minutes at that boundary (a correctness test run; agreed
-  17:31 UTC December 11). Message it when the trainer has ended and
-  launch the cells only after it reports the card released. It may
-  also run a nice-19, memory-capped cargo build during the training.
+  about 25 minutes at that boundary (test runs for its PRs 454 and 444
+  and a timed profile; agreed 17:31 and 19:03 UTC December 11).
+  Message it when the trainer has ended, then run nothing on the GPU
+  or the CPU (no averaging either) until it reports the card released.
+  It may run nice-19, memory-capped cargo builds during the training.
   It is the no-code precursor of the architecture lever named to the
   user on December 11 (a live encoder with an information-preserving
   term and a per-location latent loss); the user has not chosen among
