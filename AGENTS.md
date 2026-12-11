@@ -1606,9 +1606,9 @@ kernel-journal read over its 3-second limit (no fault record); the 34
 remaining cells ran as `queue-76b`. **Not measured: whether a set of
 twelve cohorts can read 8 points lower for the same agent;** the three
 earlier agents on `H13`'s cohorts would tell.
-**Declared 13:07 UTC December 11, built, not yet launched (the card is
-lent to the Meganeura session until about 14:05 UTC):** [the cohort
-control](docs/experiments/2026-12-11-breakout-cohort-control.md),
+**Declared 13:07 UTC December 11 and launched by hand 13:41 UTC (unit
+`kindle-breakout-cohort77-20261211`, to end about 14:55 UTC):** [the
+cohort control](docs/experiments/2026-12-11-breakout-cohort-control.md),
 evaluation only: the means of `Q90`, `T80` and `T50` in own play on
 `H13`'s twelve cohorts (the assistant's design; acting root,
 `make_cohort_control77.py`, `queue-77.json`, 36 cells under
