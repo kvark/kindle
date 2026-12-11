@@ -1,6 +1,6 @@
 # Is seed 13007 lower, or do its cohorts read lower? The three earlier averaged agents on `H13`'s twelve cohorts
 
-Declared 13:08 UTC December 11, before the queue was built and before
+Declared 13:07 UTC December 11, before the queue was built and before
 launch. Evaluation only. The assistant's design; the user was not
 asked.
 

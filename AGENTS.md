@@ -1606,6 +1606,18 @@ kernel-journal read over its 3-second limit (no fault record); the 34
 remaining cells ran as `queue-76b`. **Not measured: whether a set of
 twelve cohorts can read 8 points lower for the same agent;** the three
 earlier agents on `H13`'s cohorts would tell.
+**Declared 13:07 UTC December 11, built, not yet launched (the card is
+lent to the Meganeura session until about 14:05 UTC):** [the cohort
+control](docs/experiments/2026-12-11-breakout-cohort-control.md),
+evaluation only: the means of `Q90`, `T80` and `T50` in own play on
+`H13`'s twelve cohorts (the assistant's design; acting root,
+`make_cohort_control77.py`, `queue-77.json`, 36 cells under
+`cells77/`, guards `guards-77`, `sources-77.sha256`, about 70 minutes
+under the long-boot wrapper; reader `scratch-scripts/cells77.py`).
+Test: games past 432 of the three together, of 864; 515 or more reads
+"the cohort set is not what lowers seed 13007's agents", 514 or fewer
+"this cohort set reads lower" (their own sets gave 552; seed 13007's
+share would give 477). No run follows from the declaration.
 The first launch (12:34 UTC December 9) was stopped at action 2,251,456
 by the runner's headroom check when another project's model server
 (`llama-server` from `mind-games`) took about 11.5 GiB of the card (no
