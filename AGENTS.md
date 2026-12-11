@@ -237,9 +237,12 @@ December 11).
   `cells76.py`, `cells77.py`, `report74.py`, `replay76.sh`,
   `average_checkpoints.py`); a script named in a declaration or a
   `sources-*.sha256` is immutable, so changes go under a new name.
-- `gh` is not authenticated on this host: the PR31 description is kept
-  as a draft for the user to paste, with a copy at
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-status.md`.
+- `gh` is authenticated on this host (since December 9). `gh pr edit`
+  fails on a deprecated GraphQL field; update PR31 with
+  `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
+  description is limited to 65,536 characters, so keep its status
+  section current in place (last text sent:
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261211.md`).
 
 ### World-model track and parked work
 
