@@ -1567,7 +1567,26 @@ comes close to the level and misses the own-play bar by five games; by
 the declaration the gate-level readings on record are for the recipe
 with `D60`'s encoder.** One seed and one encoder: whether the shortfall
 is the encoder's or the seed's is not separated; the recipe on seed
-13007 with `D60`'s encoder would do it and has not been run.
+13007 with `D60`'s encoder would do it (`Q13`, next).
+**Declared 23:54 UTC December 10 and launched by hand 00:04 UTC December
+11:** [`Q13`](docs/experiments/2026-12-10-breakout-recipe-donor-encoder-seed13007.md),
+`Q90`'s training command with `--seed 13007` and nothing else changed
+(the recipe on `D60`'s encoder; `H13`'s command with the donor encoder
+changed back), to separate the encoder from the seed in `H13`'s
+shortfall (the assistant's design; acting root, `queue-75.json`, guards
+`guards-75`, unit `kindle-breakout-control13-20261211` under the
+long-boot wrapper, one job, to end about 10:30 UTC December 11). Stop
+rules as `H13`'s: below 150 per training game over 0.8M to 1.2M, or
+below 300 over a 400,000-action stretch from 2.8M on
+(`scratch-scripts/episodes75.py Q13`, then `train_returns75.py`). Then
+by hand: the mean of the seven checkpoints from 4.0M through 5.2M
+(`averaged/Q13-mean-4000k-5200k-7`), `make_control_cells76.py` for
+`queue-76.json` (36 cells on `H13`'s twelve cohorts, about 70 minutes)
+and `scratch-scripts/cells76.py`. Tests: the level in training (477 or
+more per game over 4.4M to 5.2M), the four gate-level conditions, and
+pooled games past 432 against `H13`'s 325 (the encoder's effect is
+separated at 33 or more). No run follows from the declaration. Both
+peer sessions were told of the run.
 The first launch (12:34 UTC December 9) was stopped at action 2,251,456
 by the runner's headroom check when another project's model server
 (`llama-server` from `mind-games`) took about 11.5 GiB of the card (no
