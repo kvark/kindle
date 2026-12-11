@@ -126,7 +126,7 @@ of the cohorts 73 of 144; no game cut below 864):
   `queue-79.json` (36 cells on `H13`'s cohorts) and `report74.py U13`.
   **Before the cells:** the Meganeura session has booked the card for
   about 10 minutes at that boundary (a correctness test run; agreed
-  17:10 UTC December 11). Message it when the trainer has ended and
+  17:31 UTC December 11). Message it when the trainer has ended and
   launch the cells only after it reports the card released. It may
   also run a nice-19, memory-capped cargo build during the training.
   It is the no-code precursor of the architecture lever named to the
