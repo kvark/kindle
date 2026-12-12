@@ -137,7 +137,9 @@ of the cohorts 73 of 144; no game cut below 864):
   2,612,776 (52 seconds); 22:10:30 to 22:13:30 at action 2,641,592
   (180 seconds); 23:47:53 to 23:49:28 at action 3,387,016 (95
   seconds); 00:26:41 to 00:28:03 UTC December 12 at action 3,681,192
-  (82 seconds); eight pauses, 1,135 seconds.
+  (82 seconds); eight pauses, 1,135 seconds. The cells were frozen
+  once the same way, 05:42:43 to 05:45:03 UTC December 12 inside the
+  twelfth cell (140 seconds).
   It is the no-code precursor of the architecture lever named to the
   user on December 11 (a live encoder with an information-preserving
   term and a per-location latent loss); the user has not chosen among
