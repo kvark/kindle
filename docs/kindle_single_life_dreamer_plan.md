@@ -63,6 +63,17 @@ sources kept), 72 GiB of guard journal copies and logs packed into 6.4
 GiB, and 23 GiB of verified frozen duplicates removed; 250,164 MiB
 free (record in `/x/Temp/kindle-cleanup-20261212/`).
 
+**User, December 12: the gate counts DreamerV3's standard sampled play**
+(actions sampled from the actor at temperature one without a uniform
+mix; upstream main's discrete policy is a plain categorical). Own play
+and greedy play no longer count. The averaged agents pass the first
+wall there in 39% to 50% of games, the closest (`N90`) in 145 of 288
+with a median of 434; the gate is not met.
+[`E15`](experiments/2026-12-12-breakout-entropy-cut-sampled-gate.md)
+(declared 20:47 UTC) cuts the actor's entropy coefficient to a
+hundredth from 2.4M on never-used seed 15013 and is read in sampled
+play on twelve never-used cohorts.
+
 ## Breakout ledger, November 10 to December 11
 
 Moved here from `AGENTS.md` on December 11 (its text at commit `217e7e58`, unchanged except for link paths). It is a
