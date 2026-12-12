@@ -111,19 +111,23 @@ of the cohorts 73 of 144; no game cut below 864):
   last 50 points of the first wall, where only .25 to .41 of returns
   score and the pace differs between runs (27 to 36 actions per point
   over 410 to 432).
-- **Running since 16:17 UTC December 11: `U13`**
-  ([declaration](docs/experiments/2026-12-11-breakout-standardized-recipe-seed13007.md)),
-  the recipe from nothing on seed 13007 in one 5.2M run with the
-  standardized objective (`--cdp-scale-floor 0.001`) and no freeze:
-  does an encoder that keeps learning hold the level of the seed's
-  frozen agents (`H13` 156 of 288 in own play; better from 180, worse
-  to 132)? Unit `kindle-breakout-u13-20261211`, `queue-78.json`, guards
-  `guards-78`, about 11 hours. Stop rules: under 100 per training game
-  over 0.8M to 1.2M, or a 400,000-action stretch under 300 from 2.8M on
-  (`scratch-scripts/episodes78.py U13 64`, then `train_returns78.py`).
-  After training: the mean of 4.0M to 5.2M as
-  `averaged/U13-mean-4000k-5200k-7`, then `make_standardized_cells79.py`,
-  `queue-79.json` (36 cells on `H13`'s cohorts) and `report74.py U13`.
+- **`U13` was cut at 5,002,216 of 5.2M actions and is not read yet**
+  ([declaration](docs/experiments/2026-12-11-breakout-standardized-recipe-seed13007.md),
+  [amendment](docs/experiments/2026-12-12-breakout-standardized-recipe-cut-run.md)):
+  the recipe from nothing on seed 13007 in one run with the
+  standardized objective (`--cdp-scale-floor 0.001`) and no freeze.
+  The host guard stopped it at 03:14 UTC December 12 ("kernel: probe
+  timed out" on a saturated disk, not a device fault). No declared
+  test can be read as declared. In training it held 438 to 452 per
+  game from 2.4M to 4.8M, under `H13` (448.8 against 468.7 over 2.4M
+  to 5.0M, standard error of the difference 6.9). **Next, each
+  launched by hand under the plain guard:** `queue-80-boot-smoke.json`
+  (guards `guards-80-boot-smoke`, then `scratch-scripts/bootcheck80.py`),
+  then `queue-80.json` (guards `guards-80`): 48 cells on `H13`'s
+  cohorts, the mean of the six checkpoints 4.0M to 5.0M
+  (`averaged/U13-mean-4000k-5000k-6`) beside `H13`'s own six-checkpoint
+  mean; the band is read against both 156 and that control, and is
+  "not determined" if they differ (`scratch-scripts/report80.py`).
   **To disclose in the report:** pauses for the Meganeura session's
   runs, at the user's instruction, the unit frozen each time: 19:06:26
   to 19:07:45 UTC December 11 at action 1,293,704 (79 seconds) and
@@ -133,8 +137,7 @@ of the cohorts 73 of 144; no game cut below 864):
   2,612,776 (52 seconds); 22:10:30 to 22:13:30 at action 2,641,592
   (180 seconds); 23:47:53 to 23:49:28 at action 3,387,016 (95
   seconds); 00:26:41 to 00:28:03 UTC December 12 at action 3,681,192
-  (82 seconds). Add later ones here. No booking is left for the
-  boundary before the cells.
+  (82 seconds); eight pauses, 1,135 seconds.
   It is the no-code precursor of the architecture lever named to the
   user on December 11 (a live encoder with an information-preserving
   term and a per-location latent loss); the user has not chosen among
@@ -202,33 +205,35 @@ December 11).
 - Set `MEGANEURA_DEVICE_ID=0x744c` in every GPU job. Queues run under
   the host guard as `systemd-run --user` units with `MemoryMax`; a
   queue's `host` block pins the boot id and the amdgpu srcversion.
-- **This boot** (id `006119c2-…`, kernel 7.0.0-44, amdgpu srcversion
-  `33F1433450E7B3F0972D7EC`, up since December 2) has no GPU fault
-  record. **A fault record on it stops GPU work until the user
-  reviews it:** save the evidence under the run root, no reset, no
-  further GPU job. Seven faults on the previous boot (ring timeout,
+- **This boot** (id `7eea696d-…`, kernel 7.0.0-48, amdgpu srcversion
+  `2D617CF7524C5869599930A`, up since 04:54 UTC December 12) has no
+  GPU fault record. **A fault record on it stops GPU work until the
+  user reviews it:** save the evidence under the run root, no reset,
+  no further GPU job. The boot of December 2 to 12 (kernel 7.0.0-44)
+  ended without one. Seven faults on the boot before it (ring timeout,
   mode-1 reset, VRAM lost; six in frozen-inference jobs) were each
   reviewed by the user except the last (05:06 UTC December 1, evidence
   in `gpu-fault-20261201-0506/` under the transplant root); those
   reviews ended with that boot. After a review,
   `run_gpu_queue_reviewed.py` accepts only the fault records listed in
   the review file, for that boot.
-- **Until the next reboot launch queues with
-  `run_gpu_queue_longboot.py QUEUE GUARDS_DIR`** (commit `466bc282`,
-  the assistant's decision, not reviewed by the user): the plain
-  guard's baseline read stops at 50,001 kernel records and this boot
-  is past it. The wrapper stores a 61 MB journal copy per job.
-- **Kernel 7.0.0-48 is installed and not booted.** After a reboot:
-  rebuild queue host blocks, run a boot smoke
-  (`queue-52-boot-smoke.json` in the transplant root is the pattern),
-  and use the plain `run_gpu_queue.py` again.
+- **Launch queues with the plain `run_gpu_queue.py QUEUE GUARDS_DIR`.**
+  Its baseline read stops at 50,001 kernel records; a boot that
+  outlives that needs `run_gpu_queue_longboot.py` (commit `466bc282`,
+  the assistant's decision, not reviewed by the user), which stores a
+  61 MB journal copy per job. After a reboot: rebuild queue host
+  blocks and run a boot smoke first (`queue-80-boot-smoke.json` in the
+  acting root is the pattern).
 - Not device faults: a guard "kernel: probe timed out" stop, a "kernel
   journal limit reached" refusal, a "job time budget exceeded" stop and
   a runner "memory budget headroom" exit. Check the kernel log with a
   dated `--since` filter, move the cut job's partial files aside and
   relaunch the remaining jobs under a new queue file and guard
   directory. **While a trainer or cells run, do not read the whole
-  kernel journal, grep the training log or run disk-heavy analysis.**
+  kernel journal, grep the training log, walk or `du` the run roots,
+  or run disk-heavy analysis** (the disk is slow when nearly full: a
+  guard probe timed out and cut `U13` during a file survey beside
+  another session's download); freeze cleanup units for the duration.
 - The guard's job limit is wall-clock time and runs through a cgroup
   freeze; the trainer ends cleanly on that stop and writes its last
   weights. To hold a queue for another project, `kill -STOP` the queue
