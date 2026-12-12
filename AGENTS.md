@@ -50,9 +50,18 @@ weighting, hand action features, context frames or teacher guidance).
 perfect-knowledge planner's 437 with most games past the first wall
 (432), under the retained protocol (sticky .25, 18 actions); the
 864 / 90% gate is retired. **User, December 5: with any doubt, the gate
-counts as not met.** It is recorded as **not met**, for one open
-reason that is the user's call (below). Do not ask for a ruling on a
-borderline or greedy-only result; report "not met" and keep working.
+counts as not met.** **User, December 12: the gate counts
+DreamerV3's standard sampled play**: actions sampled from the actor at
+temperature one, without a uniform mix (upstream's discrete policy is
+a plain categorical; its 1% mix applies only to the world model's
+latents; checked against upstream main, December 12). Own play,
+greedy play and the 1% mix are not the gate's play. A gate-level
+reading is then: in sampled play on twelve never-used cohorts, a
+median of 437 or more, 161 or more of 288 games past 432, each half 73
+of 144, no game cut below 864 and no serve wait. It is recorded as
+**not met**: no agent reads there (best `N90`'s mean, 145 of 288,
+median 434, on reused cohorts). Do not ask for a ruling on a
+borderline result; report "not met" and keep working.
 
 ### Where Breakout stands
 
@@ -98,14 +107,18 @@ of the cohorts 73 of 144; no game cut below 864):
   with a median of 504 and returns .985 of wide-paddle and .938 of
   narrow-paddle balls; the averaged agents on `D60`'s encoder return
   .981 to .983 and .938 to .943 in own play (`H13` .978 and .929).
-- **No averaged agent reads at the level at temperature one:** 39% to
-  50% of games without the mix (medians 428 to 432.5), 22% to 37% with
-  the 1% mix, under which the gate's own planner has 19 of 40 and a
-  median of 426
+- **In sampled play, the gate's play since December 12, no agent is at
+  the level:** the averaged recipe agents pass the wall in 39% to 50%
+  of games (medians 428 to 432.5; `Q90`'s mean 131 of 288 on its own
+  cohorts, the means of `T80`, `T50` and `Q90` 62 to 72 of 144, `Q13`
+  62, `H13` 56, `U13` 41). The closest is `N90`, the recipe with the
+  actor's entropy coefficient cut to a tenth from 2.4M: 145 of 288,
+  median 434 (bars 161 and 437), while its own play fell from 187 to
+  150 ([entropy cut](docs/results/2026-12-10-breakout-recipe-entropy-cut.md)).
+  The table above is own play, kept as the record of the recipe's
+  learner. With the 1% mix the agents have 22% to 37% and the gate's
+  own planner 19 of 40, median 426
   ([planner note](docs/results/2026-12-08-breakout-planner-uniform-mix.md)).
-- **Open, the user's call: which play the gate asks for,** own play
-  under the acting schedule or sampled play at temperature one. Until
-  the user says, the gate is recorded as not met.
 - Where games are lost: the narrow paddle's fastest balls (.89 to .91
   returned), decided by the action two actions before contact, and the
   last 50 points of the first wall, where only .25 to .41 of returns
@@ -316,7 +329,7 @@ the other games and the five-game campaign stay parked.
 
 ### Open, for the user
 
-Which play the Breakout gate asks for; whether the long-boot guard
+Whether the long-boot guard
 wrapper should have been a stop instead; Breakout's four needed actions
 as the default; demonstrations outside the return normalizer; a rerun
 of the latent-overshooting world run or of `L60` to 6.8M; restarting
@@ -353,7 +366,7 @@ The **five-game goal is unfinished**:
 | [Boxing](docs/results/2026-10-25-cdp-cheap-boxing.md) |1M32:76.833/79.167,two learners with24/24 wins,in28m22s/28m13s|Both pass; broad reliability open|
 | [Freeway](docs/results/2026-10-25-cdp-cheap-freeway.md) |Aided1M32:31.042/32.000,two learners with24/24 successes,in28m17s/28m50s|Aid off during evaluation; broad reliability open|
 | [Pong](docs/results/2026-10-25-cdp-cheap-pong.md) |12M48/B16/R16:greedy15.208 on both learners,24/24 wins,in41m28s/41m31s|Greedy passes narrowly; sampled passes one of two|
-| [Breakout](docs/results/2026-11-02-cdp-breakout-replay-value1.md) | Guided CDP at 200k: sampled 70.750 / greedy 143.667 in 21m28s; [400k](docs/results/2026-11-03-cdp-breakout-budget400k.md): 92.792 / 173.708 in 43m37s. Clean fixed recipe (current work, above), 5.2M actions in 10.2 hours: averaged agents pass the first wall in 62% to 65% of 288 own-play games on seeds 8017, 5011 and 9029 (medians 461.5 to 483.5) and in 54% to 56% on seed 13007 (medians 435 and 445) | Gate since November 18 (user): the perfect-knowledge planner's level under sticky actions, a held-out median near 437 with most games past 432 (the planner: 27 of 40, median 504). Recorded as not met: read at the level in own play and greedy play on three seeds and at the bars on a fourth, not at temperature one (39% to 50%); which play the gate asks for is the user's call. Original 864 / 90% gate retired; collapse after 2.2M actions unless the encoder is frozen |
+| [Breakout](docs/results/2026-11-02-cdp-breakout-replay-value1.md) | Guided CDP at 200k: sampled 70.750 / greedy 143.667 in 21m28s; [400k](docs/results/2026-11-03-cdp-breakout-budget400k.md): 92.792 / 173.708 in 43m37s. Clean fixed recipe (current work, above), 5.2M actions in 10.2 hours: averaged agents pass the first wall in 62% to 65% of 288 own-play games on seeds 8017, 5011 and 9029 (medians 461.5 to 483.5) and in 54% to 56% on seed 13007 (medians 435 and 445) | Gate since November 18 (user): the perfect-knowledge planner's level under sticky actions, a held-out median near 437 with most games past 432 (the planner: 27 of 40, median 504). Recorded as not met: since December 12 (user) the gate counts DreamerV3's standard sampled play (temperature one, no mix), where the agents pass the wall in 39% to 50% of games (best 145 of 288, median 434); own play and greedy play read at the level on three seeds. Original 864 / 90% gate retired; collapse after 2.2M actions unless the encoder is frozen |
 | [Qbert](docs/results/2026-11-02-cdp-qbert-r20-seed18013.md) |Fixed240k/R20:greedy15,279.167/15,931.250 on16001/18013,24/24 first pyramids each,in25m58s/26m23s|One passing development learner andone fresh confirmation;sampled12,972.917/14,976.042 both fail15k. Earlier R24 failure remains; broad reliability open|
 
 Published long-run scores are aspirations,not matched-budget comparisons.
