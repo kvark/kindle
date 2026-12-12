@@ -1,6 +1,6 @@
 # Does leaving the 5.2M checkpoint out of the recipe's mean cost games? A control on three more runs
 
-Declared 06:36 UTC December 12, before any of its cells. Evaluation
+Declared 06:35 UTC December 12, before any of its cells. Evaluation
 only; the assistant's design, the user was not asked.
 
 ## Why
