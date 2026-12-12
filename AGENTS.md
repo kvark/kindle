@@ -120,10 +120,10 @@ of the cohorts 73 of 144; no game cut below 864):
   timed out" on a saturated disk, not a device fault). No declared
   test can be read as declared. In training it held 438 to 452 per
   game from 2.4M to 4.8M, under `H13` (448.8 against 468.7 over 2.4M
-  to 5.0M, standard error of the difference 6.9). **Next, each
-  launched by hand under the plain guard:** `queue-80-boot-smoke.json`
-  (guards `guards-80-boot-smoke`, then `scratch-scripts/bootcheck80.py`),
-  then `queue-80.json` (guards `guards-80`): 48 cells on `H13`'s
+  to 5.0M, standard error of the difference 6.9). The boot smoke passed at 05:27 UTC (below).
+  **Running since 05:28 UTC December 12:** `queue-80.json` (unit
+  `kindle-breakout-cells80-20261212`, guards `guards-80`, plain guard,
+  about 110 minutes): 48 cells on `H13`'s
   cohorts, the mean of the six checkpoints 4.0M to 5.0M
   (`averaged/U13-mean-4000k-5000k-6`) beside `H13`'s own six-checkpoint
   mean; the band is read against both 156 and that control, and is
@@ -254,7 +254,15 @@ December 11).
   confirm to the peer, and `thaw` after its release and a dated
   kernel-log check. The frozen trainer keeps its VRAM, the job's time
   limit keeps counting, and the pause is disclosed in the report.
-- Pace on this boot: about 142 actions per second for the recipe
+- **Boot smoke of December 12** (`queue-80-boot-smoke.json`,
+  `scratch-scripts/bootcheck80b.py`): yesterday's 32,768-action smoke
+  repeats on kernel 7.0.0-48 in every reported number and every tensor
+  (134.7 against 132.3 actions per second, the same 4,511 MiB peak),
+  and a stored cell repeats game for game. Checkpoint files of twin
+  runs differ byte for byte while their tensors are equal, so compare
+  tensors, not file hashes (`bootcheck80.py` did the latter and also
+  stopped at timing fields).
+- Pace on the previous boot: about 142 actions per second for the recipe
   (5.2M actions in 10.2 hours); a cell takes about two minutes on the
   card. Frozen evaluation also runs on llvmpipe (`VK_DRIVER_FILES` set
   to its ICD, no device id; 60 to 100 minutes and 10 GB per cell).
