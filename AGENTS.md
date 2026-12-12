@@ -3,156 +3,469 @@
 Kindle learns while acting. Games are the first testbed; sparse explicit rewards
 and human guidance are allowed. Favor minimalism, expressiveness, safety and
 speed. Keep learning/inference native on Meganeura + Blade. Python is for game
-adapters, reference controls and analysis. Follow `/mnt/data/GUIDELINES.md`.
+adapters, reference controls and analysis. Follow `/mnt/data/GUIDELINES.md` when
+available. Only the user merges PRs; commits and pushes are allowed.
 
-## Current priority
+## Start here
 
-- The September 27 user direction adopts `docs/strategy_reset_plan.md`:
-  iteration speed -> test LeVJEPA's value -> exploration/reward -> video priors
-  for dynamics/behavior -> later asynchronous real-time deployment. Stop
-  unchanged five-game/mastery confirmations and Atari-only gate tuning.
-  The current roadmap/evidence stays in `docs/kindle_single_life_dreamer_plan.md`.
-  GPU acting/capture is integrated. Phase 1 is complete: fused learner/grouped
-  RSSM pass, and the three-seed MinAtar screen completes in 8m18s. The 3x update
-  target is unmet; the user explicitly accepts it as a stretch target, not a
-  Phase 1 exit gate. Phase 2 is next.
-  Do not mix speed and learning changes.
-- The first shared-parameter step passes exact 241-tensor/146-moment and report
-  parity over 36 synthetic updates, plus 1,536-action/34-update N6 Pong per arm.
-  Mean 12M update falls 227.03 -> 212.78 ms (6.28% less time), not yet game
-  throughput or the 3x target. See `docs/results/2026-09-27-shared-parameters.md`.
-  Fused T64/H15 recurrence now uses GPU Gumbel sampling with CPU-owned draws;
-  outputs/gradients have independent references. Grouped RSSM layout improves
-  the shared-control synthetic update 212.70 -> 184.43 ms and short native N6
-  Pong R256 throughput 17.36 -> 20.16 actions/s. The 3x target is not met.
-  See `docs/results/2026-09-27-fused-learner.md`. CPU targets/slow-critic EMA
-  remain; shared mutable weights require serialized actor/learner access.
-- `docs/screening.md` defines the separate Size1M/B8/T16/H15/R32 MinAtar recipe,
-  eight streams and seeds 1009/2017/3019. Public 10x10 observations are packed
-  losslessly into 7x7x64 and use a jointly learned encoder; no frozen frontend,
-  pretraining or reward/action aid. CPU environment/upload is the allowed
-  temporary fallback, not GPU-resident simulation or a CPU learner. Never
-  compare its R32 speed with the R256 Atari control as an optimization gain.
-  All three 32,768-action / 8,135-update runs pass. Final online scores are
-  .44/.40/.68; mean .507 with seed-bootstrap 95% CI [.400,.680]. This does not
-  establish reliable improvement or frozen competence. See
-  `docs/results/2026-09-27-minatar-screen.md`. Keep the unresolved 3x target
-  distinct from completed implementation; no unchanged mastery queue resumes.
-  Next: Phase 2 representation probes and matched learning controls; a frozen
-  JEPA frontend must demonstrate its value. No asynchronous learner or swarms.
-- The user's September 26 direction supersedes historical checkpoint/pinning
-  requirements: finish the new GPU encoding/acting path and remove obsolete
-  implementations freely. Do not build migration layers for old checkpoints or
-  recursively pin old experiment histories. Historical measurements remain
-  historical; do not relabel them as results of changed code.
-- `TASK.md` is the user's high-level intent. The acting path is GPU capture ->
-  preprocessing -> causal LeVJEPA -> belief/policy -> action readback. Rewards,
-  checkpoints and requested diagnostics may cross the host boundary. A buffer
-  entry point alone is not capture integration. Validate ownership, producer
-  completion and GPU memory visibility, including ring-buffer reuse.
-- The current reference uses the independently pretrained ~5.5M causal Tiny frontend,
-  not DINO or the 303M Large default. Keep Dreamer12M and the 7x7x64 observation
-  contract for speed comparisons. Small learners/learned encoders are allowed in
-  explicitly separate screening/representation experiments. JEPA must earn its
-  place on probes and learning curves; it is not an obligation for 2D games.
-  Preserve native image detail; no downscale-then-upscale adapter pipeline.
-- Prioritize one reliable actor before swarms: Atari, accelerated playing plus
-  learning, video/world pretraining, mind-games vkQuake2/TMNF, GOG/Wine, then
-  held-out cross-game adaptation and retention. No concurrent learner service
-  now; the strategy's later deployment phase may introduce one after measuring
-  effective single-actor learning, actor latency and learner debt.
-- Six environments share batched perception/policy and one learner, not causal
-  histories. Preserve per-stream recurrent state, RNG, replay and resets. The
-  encoder's 16-arrival chunk reset is not an environment/RSSM reset.
+- [Machine handover](docs/handover.md): source branches, build instructions,
+  shared checkpoint/evidence package and unfinished work.
+- [Roadmap](docs/kindle_single_life_dreamer_plan.md): results, priorities and gates.
+- [PR31](https://github.com/kvark/kindle/pull/31): live status dashboard. Update its
+  description when status changes; do not create a separate STATUS.md.
+- [Learning diagnosis](docs/results/2026-10-29-cdp-learning-diagnosis.md):
+  representation, forecasting, actor/critic and training-coverage evidence.
+- [GPU incident](docs/results/2026-10-23-cdp-context64-gpu-fault.md):
+  initialization failures on the original machine and their limits.
 
-## Research and status
+## Current work — December 11
 
-- One authoritative plan: `docs/kindle_single_life_dreamer_plan.md`. Keep it
-  decision-focused with one game-status table and direct rollout/world-report
-  links. Detailed results belong in experiment reports and `runs/`.
-- Use [PR29](https://github.com/kvark/kindle/pull/29) as the status dashboard:
-  dated done/running/next items, results and limitations. No STATUS.md. Update
-  at meaningful boundaries, not each poll.
-- The JEPA bet is cheaper useful latent world prediction than pixel
-  reconstruction. Measure whole-agent and world-model time/memory/learning
-  against Dreamer12M at matched actual interactions. Backend parity alone can
-  share bugs: retain independent value/gradient references.
-- Historical non-sticky fixed-protocol reliability is 3/5 (Boxing, Pong,
-  assisted-training Freeway). Qbert and Breakout fail their gates. Pong's one-root
-  sticky .25 evaluation fails: 2/24 wins, mean -7.1667. Do not call the historical
-  non-sticky wins robust mastery. Tiny same-title video pretraining is additional
-  experience (45k train + 5k validation frames/game), not online-only learning.
-- Current trained Tiny encoder: `7fe9b252`, full path linked in the plan. Do not
-  truncate Large weights or silently substitute an untrained product encoder.
-- Current backend: Meganeura `367e53d4` carries only the Blade dependency update
-  over latest upstream `ee3aea42`; Blade `7cca6377` adds checked external Vulkan
-  imports/ownership over `fbb4f28c`. Both branches are pushed. Check upstream
-  before diagnosing already-fixed issues. Keep dependencies reproducible, but
-  do not delay implementation to preserve obsolete runtime/checkpoint identities.
-- GPU pixel v2 and its N6 train/frozen/sticky plumbing tests pass. The stock
-  upstream Dreamer/JAX sanity also passes (5,990 actions, 1,149 updates); this is
-  not a matched learning comparison. Reset/update accounting, replay capacity
-  and artificial-cutoff semantics still need alignment for that claim. See
-  `docs/experiments/2026-09-26-gpu-pixels-and-pong-robustness.md` and
-  `docs/experiments/2026-09-26-upstream-control-protocol.md`.
-- Single and vector pixel actors now share resident encoder/pooling/belief/
-  categorical sampling and paged GPU replay collection. Only selected actions
-  leave the acting path. Explicit probes/checkpoints and sampled learner batches
-  may read back. Imagined recurrence is resident; scalar target construction
-  still uses the host.
-  Dullahan GPU_SYNC supplies a fenced EXTERNAL ownership lease, not a SHM flag.
-  vkQuake capture-to-keyboard plumbing passes at native 640x480: 12M frozen
-  256 actions/2.758s; a separate tiny learner completes 105 finite updates.
-  These are short plumbing tests, not 12M training speed or competence. Keep its
-  sparse reward/terminal adapter and full mind-games GameSession integration distinct
-  from transport success. See `docs/experiments/2026-09-26-gpu-resident-acting.md`.
-- Screen small, confirm big. Use one changed factor, >=3 learner seeds and
-  score-vs-actions/time curves for development learning comparisons, with
-  bootstrap uncertainty or suite IQM; no development mastery gates. Numerical
-  smoke tests are not multi-seed learning experiments. One matched timing plus
-  numerical/learning parity check suffices for a speed change; no micro-campaign.
-  Commit each new result as compact JSON + Markdown in `docs/results/`, including
-  config, seeds, aids, curves and limits. PR29 remains the status dashboard.
-  Keep original competence gates for final confirmed claims. Retain failures
-  and all completed episodes/unfinished tails.
-  Plumbing tests and online wins are not frozen competence. Report aggregate
-  and per-stream real time. A lower replay ratio is a learning tradeoff.
-- Frozen evaluation never updates weights. Restore without replay/RNG/live
-  belief is not equivalent to uninterrupted training. Separately evaluate prior
-  forecasts with persistence/unrelated-action/reward controls and event counts;
-  posterior estimates are not forecasts, features are not imagined RGB, and
-  privileged game observers never enter the policy.
+This section is the state, the rules and the pointers. The ledger it
+replaces (every run, test and reading from November 10 to December 11,
+1,700 lines) is in the [roadmap](docs/kindle_single_life_dreamer_plan.md#breakout-ledger-november-10-to-december-11)
+and in this file's history at `217e7e58`. Put new results in
+`docs/results`, the roadmap and PR31; keep this section short.
+
+### Build
+
+Kindle builds against upstream Meganeura main, pinned at `e3215fa2`
+since November 15
+([switch report](docs/results/2026-11-10-meganeura-main-switch.md)); the
+fork's `MEGANEURA_COMMAND_CACHE`/`IMAGE_VIEWS`/`CONVOLUTION_*`/`COPY_COMPOSITION`
+flags are inert. The installed extension is the build of commit
+`1ceaa242` (sha256 prefix `e58d51c6`). **Run every heavy job, CPU
+analysis included, as a memory-capped `systemd-run --user` unit**; a
+bare `cargo test` peaked at 17.6 GB and the OOM killer took the session
+down. Do not run `maturin develop` while a GPU queue runs. Units have
+no cargo on their path (pass `-E PATH=…` with `~/.cargo/bin` and the
+venv); `/usr/bin/python3` has no NumPy, so emulator, NumPy and `kindle`
+work runs on `python/.venv/bin/python`.
+
+### Goal and gate
+
+The user's goal since November 15 is **make Kindle learn Breakout
+well**, with no hand-made relevance priors (November 14: no motion
+weighting, hand action features, context frames or teacher guidance).
+**Gate (user, November 18):** a held-out median near the
+perfect-knowledge planner's 437 with most games past the first wall
+(432), under the retained protocol (sticky .25, 18 actions); the
+864 / 90% gate is retired. **User, December 5: with any doubt, the gate
+counts as not met.** It is recorded as **not met**, for one open
+reason that is the user's call (below). Do not ask for a ruling on a
+borderline or greedy-only result; report "not met" and keep working.
+
+### Where Breakout stands
+
+**The recipe (fixed):** clean centered CDP, 12m, 96x96, train ratio 16,
+B16/T16, life-terminal training; `D60`'s 3.6M encoder transplanted and
+frozen from the first update; byte replay of 100,000 frames; learning
+rates cut to a quarter from update 150,000 (2.4M actions); from the
+same update the agent acts at temperature .1 without the 1% uniform
+mix ("own play"); 5.2M actions with a checkpoint every 200,000; **the
+agent is the plain mean of the float tensors of every checkpoint kept
+from 4.0M through 5.2M.** The reference command is the training job of
+`queue-66.json` in root `/x/Temp/kindle-breakout-acting-20261207`
+(`Q90`; 10.2 hours at 142 actions per second, 6.84 GiB), the mean is
+`scratch-scripts/average_checkpoints.py OUT 5200000 … 4000000`, and a
+reading is `make_newseed_cells67.py`-style cells of 24 games with
+`--life-loss-reset`. From nothing, the encoder is first grown by the
+plain recipe to 1.2M (`queue-73.json`: `G13`, 157 minutes, then `H13`).
+The donor encoder lives in
+`/x/Temp/kindle-breakout-lrdrop-20261122/D60-…-s6007/final/3600000`;
+**do not delete that root.**
+
+Averaged agents in own play, games past 432 of 288 and median, each
+first read on twelve cohorts never used before (`Q13` on `H13`'s; bars
+of the pre-declared gate-level
+reading: 161 and 437; pooled with greedy 312 of 576 and 437; each half
+of the cohorts 73 of 144; no game cut below 864):
+
+| Run | Seed | Encoder | Own play | Pooled with greedy | Own play on `H13`'s cohorts | Report |
+|---|---|---|---|---|---|---|
+| `T80` | 8017 | `D60` | 186 (64.6%), 477.5 | 364, 475 | 186, 460 | [fresh cohorts](docs/results/2026-12-08-breakout-averaged-recipe-fresh-cohorts.md) |
+| `T50` | 5011, held-out | `D60` | 179 (62.2%), 461.5 | 355, 457 | 171, 451.5 | same |
+| `Q90` | 9029, never used | `D60` | 187 (64.9%), 483.5 | 363, 471.5 | 172, 467.5 | [new seed](docs/results/2026-12-08-breakout-averaged-recipe-new-seed.md) |
+| `Q13` | 13007 | `D60` | 162 (56.2%), 445 | 316, 440.5 | same set | [donor encoder](docs/results/2026-12-11-breakout-recipe-donor-encoder-seed13007.md) |
+| `H13` | 13007 | own, from nothing | 156 (54.2%), 435 | 325, 443 | same set | [from nothing](docs/results/2026-12-10-breakout-recipe-own-encoder-new-seed.md) |
+
+- Three seeds read at the gate's level in own play and in greedy play;
+  seed 13007 sits at the bars with either encoder, 6.0 points of games
+  under the three on the same cohorts
+  ([cohort control](docs/results/2026-12-11-breakout-cohort-control.md)).
+  A 288-game count over twelve cohorts has a standard error of 9.2
+  games.
+- The planner the gate was set from passes the wall in 27 of 40 games
+  with a median of 504 and returns .985 of wide-paddle and .938 of
+  narrow-paddle balls; the averaged agents on `D60`'s encoder return
+  .981 to .983 and .938 to .943 in own play (`H13` .978 and .929).
+- **No averaged agent reads at the level at temperature one:** 39% to
+  50% of games without the mix (medians 428 to 432.5), 22% to 37% with
+  the 1% mix, under which the gate's own planner has 19 of 40 and a
+  median of 426
+  ([planner note](docs/results/2026-12-08-breakout-planner-uniform-mix.md)).
+- **Open, the user's call: which play the gate asks for,** own play
+  under the acting schedule or sampled play at temperature one. Until
+  the user says, the gate is recorded as not met.
+- Where games are lost: the narrow paddle's fastest balls (.89 to .91
+  returned), decided by the action two actions before contact, and the
+  last 50 points of the first wall, where only .25 to .41 of returns
+  score and the pace differs between runs (27 to 36 actions per point
+  over 410 to 432).
+- **`U13` was cut at 5,002,216 of 5.2M actions and is not read yet**
+  ([declaration](docs/experiments/2026-12-11-breakout-standardized-recipe-seed13007.md),
+  [amendment](docs/experiments/2026-12-12-breakout-standardized-recipe-cut-run.md)):
+  the recipe from nothing on seed 13007 in one run with the
+  standardized objective (`--cdp-scale-floor 0.001`) and no freeze.
+  The host guard stopped it at 03:14 UTC December 12 ("kernel: probe
+  timed out" on a saturated disk, not a device fault). No declared
+  test can be read as declared. In training it held 438 to 452 per
+  game from 2.4M to 4.8M, under `H13` (448.8 against 468.7 over 2.4M
+  to 5.0M, standard error of the difference 6.9). The boot smoke passed at 05:27 UTC (below).
+  **Running since 05:28 UTC December 12:** `queue-80.json` (unit
+  `kindle-breakout-cells80-20261212`, guards `guards-80`, plain guard,
+  about 110 minutes): 48 cells on `H13`'s
+  cohorts, the mean of the six checkpoints 4.0M to 5.0M
+  (`averaged/U13-mean-4000k-5000k-6`) beside `H13`'s own six-checkpoint
+  mean; the band is read against both 156 and that control, and is
+  "not determined" if they differ (`scratch-scripts/report80.py`).
+  **To disclose in the report:** pauses for the Meganeura session's
+  runs, at the user's instruction, the unit frozen each time: 19:06:26
+  to 19:07:45 UTC December 11 at action 1,293,704 (79 seconds) and
+  19:17:48 to 19:25:41 at action 1,372,360 (473 seconds); 21:53:44 to
+  21:54:47 at action 2,538,600 (63 seconds); 22:00:29 to 22:02:20 at
+  action 2,583,832 (111 seconds); 22:06:00 to 22:06:52 at action
+  2,612,776 (52 seconds); 22:10:30 to 22:13:30 at action 2,641,592
+  (180 seconds); 23:47:53 to 23:49:28 at action 3,387,016 (95
+  seconds); 00:26:41 to 00:28:03 UTC December 12 at action 3,681,192
+  (82 seconds); eight pauses, 1,135 seconds. The cells were frozen
+  once the same way, 05:42:43 to 05:45:03 UTC December 12 inside the
+  twelfth cell (140 seconds).
+  It is the no-code precursor of the architecture lever named to the
+  user on December 11 (a live encoder with an information-preserving
+  term and a per-location latent loss); the user has not chosen among
+  the levers.
+
+### What each lever did
+
+Closed unless a new declaration reopens it; details in the ledger and
+the linked reports under `docs/results` (dates November 15 to
+December 11).
+
+- **Kept:** ending the training episode on a lost life, with
+  `--life-loss-reset` in evaluation and probes; the encoder freeze (an
+  unfrozen encoder's variance concentrates in a few content-free
+  dimensions and play collapses after 2.2M); the learning-rate cut
+  (the step size held the learner at its level); checkpoint averaging
+  after the cut (2 to 22 points of games over the 5.2M parent on five
+  runs); a mature encoder from the first update (learns sooner; the
+  encoder sets the level, `D60`'s is the best and no way to a better
+  one is known); 5.2M actions (longer is flat); the acting schedule
+  (the 1% mix was the wide paddle's whole gap to greedy play); the
+  byte replay (frees 8.6 GiB, level unchanged).
+- **Not retained:** two-frame input; prior-continuation supervision;
+  eight-step open-loop supervision (imagination calibrated, play
+  worse; its encoders are not better donors); the minimal action set
+  and the non-sticky or Atari-100k protocols; pixel auxiliaries
+  (squared error, and cross-entropy on a 1:1 160x160 input); 128x128;
+  model size 25m; completed real returns as critic targets; the
+  playfield crop; a 300,000-frame replay; the actor-entropy cut, alone
+  and in the recipe; tempered evaluation of a sampled-play agent; the
+  standardized latent objective without the freeze (no collapse, seeds
+  alike, below the best plain encoder); train ratio 64, a later freeze
+  and encoder averaging as ways to a better encoder; more budget
+  without the freeze.
+
+### Reading rules
+
+- A life-terminal agent must be evaluated and probed with
+  `--life-loss-reset`.
+- Declare each experiment in `docs/experiments` before launch (tests
+  with bars, predictions, limits), launch its queue by hand, and do
+  not override a declared reading post hoc. No automatic successors,
+  unchanged long extensions or broad seed campaigns.
+- Compare training runs on the return per training game over a late
+  window (4.4M to 5.2M for the recipe; 2.8M to 3.6M for 3.6M runs).
+  The path does not repeat between runs of one configuration: one
+  checkpoint's games past the wall, one dump's policy readings or one
+  probe of an unfrozen run are not evidence of an effect.
+- Read own play (or sampled play) and greedy play separately and check
+  `truncated_episodes` in every cell: greedy play can stall at the
+  serve; a game cut at 864 is not a failure ("cut below 864").
+- Under the acting schedule a restored checkpoint's default play is
+  own play; `--action-temperature T --action-unimix U` draws it another
+  way. Every sampled row from before December 7 carried the 1% mix.
+- The state's linear position readouts and an encoder's single-frame
+  readout do not rank agents across ways of training.
+- Runs with the same command up to a change are exact twins to that
+  point; a restored agent is not a twin of a fresh one.
+- Seeds used: 22003, 1009 and 6007 (development), 5011 (held-out, used
+  in development), 8017, 9029, 13007. Take never-used cohorts for a
+  gate reading (the queue files list the ones used).
+
+### GPU and host
+
+- Set `MEGANEURA_DEVICE_ID=0x744c` in every GPU job. Queues run under
+  the host guard as `systemd-run --user` units with `MemoryMax`; a
+  queue's `host` block pins the boot id and the amdgpu srcversion.
+- **This boot** (id `7eea696d-…`, kernel 7.0.0-48, amdgpu srcversion
+  `2D617CF7524C5869599930A`, up since 04:54 UTC December 12) has no
+  GPU fault record. **A fault record on it stops GPU work until the
+  user reviews it:** save the evidence under the run root, no reset,
+  no further GPU job. The boot of December 2 to 12 (kernel 7.0.0-44)
+  ended without one. Seven faults on the boot before it (ring timeout,
+  mode-1 reset, VRAM lost; six in frozen-inference jobs) were each
+  reviewed by the user except the last (05:06 UTC December 1, evidence
+  in `gpu-fault-20261201-0506/` under the transplant root); those
+  reviews ended with that boot. After a review,
+  `run_gpu_queue_reviewed.py` accepts only the fault records listed in
+  the review file, for that boot.
+- **Launch queues with the plain `run_gpu_queue.py QUEUE GUARDS_DIR`.**
+  Its baseline read stops at 50,001 kernel records; a boot that
+  outlives that needs `run_gpu_queue_longboot.py` (commit `466bc282`,
+  the assistant's decision, not reviewed by the user), which stores a
+  61 MB journal copy per job. After a reboot: rebuild queue host
+  blocks and run a boot smoke first (`queue-80-boot-smoke.json` in the
+  acting root is the pattern).
+- Not device faults: a guard "kernel: probe timed out" stop, a "kernel
+  journal limit reached" refusal, a "job time budget exceeded" stop and
+  a runner "memory budget headroom" exit. Check the kernel log with a
+  dated `--since` filter, move the cut job's partial files aside and
+  relaunch the remaining jobs under a new queue file and guard
+  directory. **While a trainer or cells run, do not read the whole
+  kernel journal, grep the training log, walk or `du` the run roots,
+  or run disk-heavy analysis** (the disk is slow when nearly full: a
+  guard probe timed out and cut `U13` during a file survey beside
+  another session's download); freeze cleanup units for the duration.
+- The guard's job limit is wall-clock time and runs through a cgroup
+  freeze; the trainer ends cleanly on that stop and writes its last
+  weights. To hold a queue for another project, `kill -STOP` the queue
+  runner between jobs and `-CONT` later. A frozen unit stays an OOM
+  target. One GPU job of ours at a time. The card suspends when idle
+  (about 26 MiB shown as used, `gpu_busy_percent` unreadable) and
+  resumes several times within a cell, 27 kernel lines each; neither
+  is a fault.
+- **Other projects share the card and the disk.** The trainer and each
+  cell of the byte-replay recipe hold 7.0 GiB and need 2,048 MiB of
+  headroom (9.5 GiB free); a float-replay checkpoint's cell holds 15.8
+  GiB. Before a launch check the card's users and tell the peer
+  sessions (the Meganeura and mind-games sessions book the card over
+  SendMessage and the `gpu-7900xt` ntfy topic) and run nothing beside
+  their benchmarks. **User, December 11: Kindle is not working on
+  performance, so accommodate their smaller requests by pausing the
+  training:** freeze the queue's unit (`systemctl --user freeze UNIT`),
+  confirm to the peer, and `thaw` after its release and a dated
+  kernel-log check. The frozen trainer keeps its VRAM, the job's time
+  limit keeps counting, and the pause is disclosed in the report.
+- **Boot smoke of December 12** (`queue-80-boot-smoke.json`,
+  `scratch-scripts/bootcheck80b.py`): yesterday's 32,768-action smoke
+  repeats on kernel 7.0.0-48 in every reported number and every tensor
+  (134.7 against 132.3 actions per second, the same 4,511 MiB peak),
+  and a stored cell repeats game for game. Checkpoint files of twin
+  runs differ byte for byte while their tensors are equal, so compare
+  tensors, not file hashes (`bootcheck80.py` did the latter and also
+  stopped at timing fields).
+- Pace on the previous boot: about 142 actions per second for the recipe
+  (5.2M actions in 10.2 hours); a cell takes about two minutes on the
+  card. Frozen evaluation also runs on llvmpipe (`VK_DRIVER_FILES` set
+  to its ICD, no device id; 60 to 100 minutes and 10 GB per cell).
+- **Check `df -B1M /` before a queue** (51,565 MiB free on December
+  11). A 5.2M run writes about 7 GB; 36 cells write 8 GiB of frozen
+  exports that duplicate kept weights and 2 GiB of guard journal
+  copies. Remove the duplicates after each reading with the
+  `plan_frozen.py` / `delete_frozen.py` pair (latest copy in
+  `cleanup-20261211b/` under the acting root), which deletes a frozen
+  export only when its tensors equal a kept file. Roots from before
+  November 15 are not thinned; `/tmp` is a RAM disk that a reboot
+  clears.
+- Nothing is chained; queues are launched by hand, each after its own
+  pre-launch checks (boot identity, kernel faults, card users, memory,
+  disk, pinned sources), never in the same command as a check.
+- Readers and replays for the recipe's runs are in the acting root's
+  `scratch-scripts/` (`episodes75.py`, `train_returns75.py`,
+  `cells76.py`, `cells77.py`, `report74.py`, `replay76.sh`,
+  `average_checkpoints.py`); a script named in a declaration or a
+  `sources-*.sha256` is immutable, so changes go under a new name.
+- `gh` is authenticated on this host (since December 9). `gh pr edit`
+  fails on a deprecated GraphQL field; update PR31 with
+  `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
+  description is limited to 65,536 characters, so keep its status
+  section current in place (last text sent:
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261211.md`).
+
+### World-model track and parked work
+
+The isolated Breakout world model's best learner is the 4M
+context-frame model with a 32-step rollout
+([65k point](docs/results/2026-11-12-breakout-world-context-h32-65k.md):
+held-out tracking 110/90/72/51/37 of about 115 at one to thirty-two
+steps, 70% to 81% of the
+[sticky-action oracle](docs/results/2026-11-14-breakout-sticky-oracle.md));
+root `/x/Temp/kindle-world-scale-20261110`, driver
+`python/examples/breakout_world_scale.py`. Its latent-overshooting
+variant was OOM-killed before its first evaluation and has not been
+rerun. The guided pixel-objective and CDP agents of November 10 to 12
+(200k and 400k actions, greedy 44 to 223) are superseded by the clean
+recipe. The cumulative-survival learner
+(`kindle-world-survival-loss-learning-20261110.service`) ended with the
+previous boot; **do not restart it without the user, and keep its two
+run roots** and the four kept `kindle-world-*-20261109` roots. CDP on
+the other games and the five-game campaign stay parked.
+
+### Open, for the user
+
+Which play the Breakout gate asks for; whether the long-boot guard
+wrapper should have been a stop instead; Breakout's four needed actions
+as the default; demonstrations outside the return normalizer; a rerun
+of the latent-overshooting world run or of `L60` to 6.8M; restarting
+the survival learner; thinning roots from before November 15; deleting
+remote branches; the CPU power preference.
+
+## Direction and retained results
+
+Training is the priority. Backend optimization,upstream porting and JAX parity
+are parked. The retained agent uses **centered CDP** with a jointly learned CNN,
+categorical RSSM and imagined actor/critic. The isolated-world track
+uses explicit pixel supervision; the denoiser still fails physics gates, with
+bounded reward support retained as a development improvement. No pretrained DINO or Tiny
+JEPA encoder is required. Explicitly select the intended objective; learned RGB
+remains the CLI default.
+
+The priority is compute-constrained success on this game set. Game-specific
+model sizes,resolutions and learning settings are allowed; one universal recipe
+is not required. Prefer useful frozen learning per GPU-hour. Start fromT16;
+T64 is an experiment,not the default. Native32/48/64 geometry is supported.
+Size1M works well for Boxing/Freeway but was much weaker for Breakout/Qbert.
+Changing several settings to find a cheap useful recipe is allowed; disclose
+them without claiming isolated causes or broad reliability.
+
+Work on `phase2-levjepa-evaluation` and PR31. The branch includes the qualified
+c8aeba28 implementation with portable dependencies. Do not switch to a separate
+takeover branch or modify neighboring worktrees. Keep `runs/`,large data and
+archived experiment ledgers out of Git.
+
+The **five-game goal is unfinished**:
+
+| Game | Retained evidence | Remaining limitation |
+|---|---|---|
+| [Boxing](docs/results/2026-10-25-cdp-cheap-boxing.md) |1M32:76.833/79.167,two learners with24/24 wins,in28m22s/28m13s|Both pass; broad reliability open|
+| [Freeway](docs/results/2026-10-25-cdp-cheap-freeway.md) |Aided1M32:31.042/32.000,two learners with24/24 successes,in28m17s/28m50s|Aid off during evaluation; broad reliability open|
+| [Pong](docs/results/2026-10-25-cdp-cheap-pong.md) |12M48/B16/R16:greedy15.208 on both learners,24/24 wins,in41m28s/41m31s|Greedy passes narrowly; sampled passes one of two|
+| [Breakout](docs/results/2026-11-02-cdp-breakout-replay-value1.md) | Guided CDP at 200k: sampled 70.750 / greedy 143.667 in 21m28s; [400k](docs/results/2026-11-03-cdp-breakout-budget400k.md): 92.792 / 173.708 in 43m37s. Clean fixed recipe (current work, above), 5.2M actions in 10.2 hours: averaged agents pass the first wall in 62% to 65% of 288 own-play games on seeds 8017, 5011 and 9029 (medians 461.5 to 483.5) and in 54% to 56% on seed 13007 (medians 435 and 445) | Gate since November 18 (user): the perfect-knowledge planner's level under sticky actions, a held-out median near 437 with most games past 432 (the planner: 27 of 40, median 504). Recorded as not met: read at the level in own play and greedy play on three seeds and at the bars on a fourth, not at temperature one (39% to 50%); which play the gate asks for is the user's call. Original 864 / 90% gate retired; collapse after 2.2M actions unless the encoder is frozen |
+| [Qbert](docs/results/2026-11-02-cdp-qbert-r20-seed18013.md) |Fixed240k/R20:greedy15,279.167/15,931.250 on16001/18013,24/24 first pyramids each,in25m58s/26m23s|One passing development learner andone fresh confirmation;sampled12,972.917/14,976.042 both fail15k. Earlier R24 failure remains; broad reliability open|
+
+Published long-run scores are aspirations,not matched-budget comparisons.
+Finite losses,short runs and backend speed do not establish mastery or CDP
+superiority. Guided online returns and replay imitation losses are not frozen
+competence. Keep detailed results in the roadmap and linked reports,not a
+growing history in this file.
+
+Useful Breakout diagnostic references:
+- [Value consistency](docs/results/2026-11-02-cdp-breakout-value-consistency.md):
+  sampled one-step RMSE.732/.941 versus complete-return6.682/6.691. Short targets
+  use the same critic's bootstrap; terminal slices are outcome-conditioned.
+  All32 diagnostic/73 source/912 active pins pass;6.366s CPU-only,original Qbert
+  identity preserved. Import failure/repair retained; no new loss orlearner.
+- [Encoder4e-5](docs/results/2026-11-01-cdp-breakout-encoder4e5.md):
+  sampled/greedy56.292/104.667 versus25.292/42.625 at2e-5;21m28s versus22m27s.
+  All227 pins,recovery,initial/frozen tensors,replays,guards and original
+  services pass. Retain4e-5; earlier4M/expert10 rate failure remains relevant.
+- [Representation and own-policy replay](docs/results/2026-11-01-cdp-encoder4e5-representation.md):
+  ball/motion readouts improve but remain less precise than pixel diagnostics.
+  All replacement action readouts trail the learned actor. Own episodes last
+  25.36% longer and earn95.88% more reward/action; state distributions differ.
+- [Teacher takeovers](docs/results/2026-11-01-cdp-breakout-recoverability.md):
+  earlier control avoids108/120 recorded losses versus26/120 at the last
+  near-descending state. This supports earlier-control investigation,not exact
+  causal error attribution or optimal irrecoverability. CPU-only,293 pins pass.
+- [Delayed-takeover states](docs/results/2026-11-01-cdp-breakout-takeover-states.md):
+  onlytwo of21 earlier-only rescues project contact withinfive actions at delay16;
+  14 already match the teacher command. Timing estimates/imperfect teacher do not
+  isolate the cause. All480 joins/478 saved-branch recounts,nine inputs and524
+  active Qbert pins pass;CPU-only2.766s,complete15:23:52 UTC November1. Do not rerun.
+
+Completed negative results and protocol failures remain retained. Do not restart
+completed learners,old queues,failed assessments or collectors; no unchanged
+long extensions,broad seed campaigns or automatic successors. Consult the linked
+protocol before a separately justified new experiment. Preserve original failures
+when a separate CPU-only repair completes missing evidence; never relabel a
+protocol-failed comparison as passed. Single-actor learning precedes swarms or
+concurrent learners.
+
+## Runtime and precision
+
+Use **Auto** on the current AMD RX7900XT/RADV. BF16 and
+`KINDLE_DEVICE_TARGETS` remain unavailable. Three paired early updates leave the
+first reward projection unchanged underF16 while Auto changes it; derivatives
+and mechanism remain unmeasured. Completed F16/Auto B2/T64 lives do not justify
+extensions. [Precision evidence](docs/results/2026-10-25-cdp-amd-precision.md).
+
+Current retained learning uses native447fe50/SHA256 prefix35ad0db and the exact
+matching runner. Breakout retains `/x/Temp/kindle-breakout-corrective-20261028/runtime`;
+current Qbert uses `/x/Temp/kindle-qbert-color-masks-20261101/runtime` with the
+qualified faster,decision-equivalent teacher.
+Each declaration pins exact native,runner,teacher and source bytes. Optional
+posterior,temperature,centroid,open-loop and imitation-decay runtimes have
+separate receipts; do not mix overlays. Preserve source-specific validation
+failures and limits. No rebuild is needed for an exposed learning-rate change.
+
+## Experiment practice
+
+- Treat every declaration-pinned script as immutable, including CPU analysis.
+  Write changes under a new filename and declare them separately.
+- Use small development runs and meaningful checks; avoid turning preparation
+  into another backend qualification project. Automate monitoring and audits.
+- Keep batched inference with eight independent Atari environments. Report
+  aggregate actions and emulator frames separately,plus wall-clock time.
+- Retain config,seeds,source/native identity,curves and frozen natural-episode
+  evaluations against actual-initial controls. Record aids,budgets,cutoffs and
+  failures. Confirm promising changes across seeds before reliability claims;
+  selected/reused development seeds are not held-out tests.
+- Checkpoints omit replay,live belief,games and RNG. A restored extension is a
+  warm start,not uninterrupted learning or an independent seed. Restore preserves
+  architecture/geometry and rejects fresh-training overrides.
+- Preserve native max-pooled frames and one GPU resize; verify small-object
+  visibility. Do not reintroduce CPU downscale followed by upscale.
+- Put compact results in docs/results and update PR31. Logs,weights,videos,
+  build caches and profiling dumps belong outside Git. Keep useful checkpoint
+  milestones; release disposable build caches after packaging.
 
 ## GPU operation
 
-- Ordinary bounded GPU work is authorized on driver 580.178.04. Normal JAX/CUDA
-  initialization (including its internal NVML use) is permitted. Separate NVML
-  polling/legacy health loggers remain off. Do not build an NVML-free backend or
-  a CPU learner workaround. Unavailable utilization is unmeasured, not zero.
-- Serialize heavy GPU jobs. Use `python/examples/gpu_host_guard.py` around the
-  native-bearing process with a persistent systemd user service (`Restart=no`,
-  `KillMode=control-group`, bounded deadline). A game integration needs explicit
-  ownership/cleanup of its game process too. Review failures before any follow-up.
-- Require the expected native device and >=2GiB sampled Vulkan estimated
-  budget headroom. Budget-minus-usage is not physical free or peak VRAM.
-  Last observed boot: `4f5152d1-e5fd-46cf-a0c4-06534c430d26`.
-- Stop on kernel faults/native failures. No reset, driver reload/change, reboot
-  or power-cycle without new user approval. Historical Xid62/154 incidents remain
-  unexplained; successful no-NVML runs prove neither causality nor safety. Never
-  retry quarantined 75dfe, 0a98775/02b600a1 or 070f4b51/7db0d05c bundles. Follow
-  `docs/gpu_incident_response.md`; do not restart historical queues/followers.
+GPU work is authorized unless the device is genuinely faulted. Set
+`MEGANEURA_DEVICE_ID=0x744c` (RX 7900 XT) for every GPU job: on November 14
+Blade's default adapter switched to the integrated GPU without a kernel message. Known allocation
+warnings alone are not an approval gate. Use the existing host guard and stop on
+real faults or numerical failures. No automatic driver reset/reload/reboot.
+Separate NVML polling is unnecessary for the current experiment. Check live
+process/service identity before work; an observer timeout is not a stopped job.
 
-## Implementation discipline
+The current AMD host is separate from the original NVIDIA PMU incident. Older
+595/615 drivers repeatedly halted during first-world initialization,before
+checkpoint loading. An ASLR-disabled debugger success was not a fix; localization
+does not establish a buffer,firmware or hardware cause. On that host,use the
+prepared pre-submission capture after recovery,not another blind restore. The
+ABI-specific GDB collector applies only to its original binary. On a new healthy
+GPU,qualify bounded initialization/restore and record device/driver identity
+without inheriting old boot assertions.
 
-Keep exercised production code small. Delete obsolete encoding/compatibility
-code instead of extending it. Use proportionate correctness/integration tests,
-formatting and Clippy. Do not rebuild unchanged source for documentation edits.
-One concise run configuration/result is enough; no new artifact-pin framework.
+## Historical material
 
-Automate routine validation. Check long training about every 30 minutes or on
-completion; report meaningful results, not counters. Never compile during
-matched timing. Use one CPU, 2GiB and zero swap for heavy preparation. Meganeura
-has an unignored GPU test, so review CPU test filters.
+On this host, the original checkpoints remain in the verified local extraction
+`/x/Temp/kindle-amd-20261025/handover`. The historical shared-transfer pathname
+below is absent at the November10 cleanup check; see the cleanup report.
 
-Preserve unrelated user changes, especially in Meganeura/Blade/mind-games.
-Only the user merges PRs; commits and pushes are allowed. Keep history linear.
+The shared transfer `/mnt/data/kindle-handover-20261025` contains the4096-action
+context smoke and2M Breakout originals,matching all346 tensors. Other historical
+game weights were not transferred. New AMD checkpoints remain locally retained.
+Original archives moved to `/x/Artifacts/shared-drive-cleanup-20261025` on the
+original machine; exact counters and paths are in the handover.
+
+Old incident/optimization ledgers and detailed data remain on
+`archive/phase2-before-cleanup-20261025`; current reports stay here.
+Earlier expanded instructions remain in Git at34b1e74; the earlier experiment
+ledger is preserved at52c2174 (and earlier113ecde/8b1ba49) and in the roadmap/reports; the Breakout ledger of
+November 10 to December 11 is in the roadmap and in this file at 217e7e58. Historical “next”
+paragraphs are not active instructions. Preserve user-authored TASK.md and
+docs/cdp-claude-feedback.md as context; subsequent CDP decisions and measured
+results supersede their older architecture/performance assumptions. Do not
+merge this or upstream PRs on the user's behalf.
