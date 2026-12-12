@@ -143,6 +143,15 @@ of the cohorts 73 of 144; no game cut below 864):
   The live encoder with an information-preserving term or a
   per-location loss, named to the user on December 11, needs code and
   its own declaration; the user has not chosen among the levers.
+- **Running since 20:52 UTC December 12:** `E15`
+  ([declaration](docs/experiments/2026-12-12-breakout-entropy-cut-sampled-gate.md)),
+  the recipe on never-used seed 15013 with the actor's entropy
+  coefficient cut to a hundredth from update 150,000; `queue-82.json`,
+  unit `kindle-breakout-train82-20261212`, guards `guards-82`, plain
+  guard, about 10.2 hours (smoke passed 20:52 UTC). Then 42 cells in
+  sampled play, own play and greedily on the twelve never-used cohorts
+  listed in the declaration. Stop rules read with `episodes78.py`-style
+  tail reads only.
 - **A single mean's 288-game count spreads more than its game count**
   ([control](docs/results/2026-12-12-breakout-mean-checkpoint-count-control.md)):
   means sharing five or six checkpoints read 162 and 193 (`Q13`) and
