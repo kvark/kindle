@@ -1,6 +1,6 @@
 # Can the recipe's actor play at the gate's level when sampled? `E15`: the entropy coefficient cut to a hundredth from 2.4M on a never-used seed
 
-Declared 20:50 UTC December 12, before launch. The assistant's design;
+Declared 20:47 UTC December 12, before launch. The assistant's design;
 the user was not asked about this run.
 
 ## Why
