@@ -25,6 +25,44 @@ games with a median of 504; at temperature one they pass it in 39% to
 50%. Which play the gate asks for is the user's call, and the gate is
 recorded as not met. The state is in `AGENTS.md`.
 
+## Breakout from December 12
+
+[`U13`](results/2026-12-12-breakout-standardized-recipe-cut-run.md)
+(acting root; the recipe from nothing on seed 13007 in one run with
+the standardized latent objective, `--cdp-scale-floor 0.001`, no
+freeze and no transplant; the assistant's design): the host guard cut
+training at 5,002,216 of 5.2M actions on a disk-saturated probe
+timeout (no device fault; the assistant's file survey beside another
+session's download contributed), so it was read as
+[amended](experiments/2026-12-12-breakout-standardized-recipe-cut-run.md)
+on the mean of six checkpoints from 4.0M to 5.0M, on a new boot after
+a boot smoke that reproduced by content. Own play passes the first
+wall in **137 of 288 games (median 431)**, greedy play in 133, **not
+separated** from `H13` against either anchor (156 with seven
+checkpoints, 130 with the same six). It trains about 20 per game under
+`H13` from 2.4M (448.8 against 468.7, standard error 6.9) and plays
+like seed 13007's frozen agents (wide .975, narrow .930, 29.4 actions
+per point over 410 to 432). The live encoder never collapsed and kept
+improving its single-frame ball readout (9.9 px at 1.2M, 7.6 at 5.0M)
+with 700 or more effective dimensions (frozen encoders 215 and 311);
+play did not follow. The recipe keeps the freeze, and `U13` is the
+reference for a live encoder's objective.
+[The checkpoint-count control](results/2026-12-12-breakout-mean-checkpoint-count-control.md)
+(48 cells, evaluation only) found no general cost of dropping the 5.2M
+checkpoint from the mean (+31, +8 and −1 games on `Q13`, `Q90` and
+`T80`) and readings of near-identical means that move by up to 31
+games (`Q13` 162 and 193; `H13` 130, 156 and 168): the declared excess
+test fell just short (chi-square 7.62, bar 7.81), the five readings
+together put a difference's extra spread at about 17 games beside the
+12 from the counts. Single-mean differences under about 30 games are
+not read as effects; seed 13007's 6-point shortfall is not firm. The
+gate stays not met. On December 12 the user asked for a cleanup of
+`/x/Temp`: 117 GiB of step checkpoints, initial weights and partial
+files deleted (each run's last checkpoint and every recipe mean's
+sources kept), 72 GiB of guard journal copies and logs packed into 6.4
+GiB, and 23 GiB of verified frozen duplicates removed; 250,164 MiB
+free (record in `/x/Temp/kindle-cleanup-20261212/`).
+
 ## Breakout ledger, November 10 to December 11
 
 Moved here from `AGENTS.md` on December 11 (its text at commit `217e7e58`, unchanged except for link paths). It is a

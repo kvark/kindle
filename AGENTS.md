@@ -111,39 +111,34 @@ of the cohorts 73 of 144; no game cut below 864):
   last 50 points of the first wall, where only .25 to .41 of returns
   score and the pace differs between runs (27 to 36 actions per point
   over 410 to 432).
-- **`U13` was cut at 5,002,216 of 5.2M actions and is not read yet**
-  ([declaration](docs/experiments/2026-12-11-breakout-standardized-recipe-seed13007.md),
-  [amendment](docs/experiments/2026-12-12-breakout-standardized-recipe-cut-run.md)):
-  the recipe from nothing on seed 13007 in one run with the
-  standardized objective (`--cdp-scale-floor 0.001`) and no freeze.
-  The host guard stopped it at 03:14 UTC December 12 ("kernel: probe
-  timed out" on a saturated disk, not a device fault). No declared
-  test can be read as declared. In training it held 438 to 452 per
-  game from 2.4M to 4.8M, under `H13` (448.8 against 468.7 over 2.4M
-  to 5.0M, standard error of the difference 6.9). The boot smoke passed at 05:27 UTC (below).
-  **Running since 05:28 UTC December 12:** `queue-80.json` (unit
-  `kindle-breakout-cells80-20261212`, guards `guards-80`, plain guard,
-  about 110 minutes): 48 cells on `H13`'s
-  cohorts, the mean of the six checkpoints 4.0M to 5.0M
-  (`averaged/U13-mean-4000k-5000k-6`) beside `H13`'s own six-checkpoint
-  mean; the band is read against both 156 and that control, and is
-  "not determined" if they differ (`scratch-scripts/report80.py`).
-  **To disclose in the report:** pauses for the Meganeura session's
-  runs, at the user's instruction, the unit frozen each time: 19:06:26
-  to 19:07:45 UTC December 11 at action 1,293,704 (79 seconds) and
-  19:17:48 to 19:25:41 at action 1,372,360 (473 seconds); 21:53:44 to
-  21:54:47 at action 2,538,600 (63 seconds); 22:00:29 to 22:02:20 at
-  action 2,583,832 (111 seconds); 22:06:00 to 22:06:52 at action
-  2,612,776 (52 seconds); 22:10:30 to 22:13:30 at action 2,641,592
-  (180 seconds); 23:47:53 to 23:49:28 at action 3,387,016 (95
-  seconds); 00:26:41 to 00:28:03 UTC December 12 at action 3,681,192
-  (82 seconds); eight pauses, 1,135 seconds. The cells were frozen
-  once the same way, 05:42:43 to 05:45:03 UTC December 12 inside the
-  twelfth cell (140 seconds).
-  It is the no-code precursor of the architecture lever named to the
-  user on December 11 (a live encoder with an information-preserving
-  term and a per-location latent loss); the user has not chosen among
-  the levers.
+- **`U13`, the live encoder (read December 12):** the recipe from
+  nothing on seed 13007 in one run with the standardized objective
+  (`--cdp-scale-floor 0.001`), no freeze, no transplant; cut by the
+  host guard at 5,002,216 of 5.2M actions (a disk-saturated probe
+  timeout, not a device fault), read as amended on the mean of six
+  checkpoints 4.0M to 5.0M. Own play 137 of 288 (median 431), greedy
+  133, pooled 270 of 576; **not separated** from `H13` (156 with seven
+  checkpoints, 130 with the same six). It trains about 20 per game
+  under `H13` from 2.4M (448.8 against 468.7, standard error 6.9) and
+  plays like seed 13007's frozen agents (balls returned, timing,
+  endgame). Its encoder never collapsed and kept improving its
+  single-frame ball readout (7.6 px at 5.0M; `D60` 8.0 at 1.2M) with
+  700 or more effective dimensions; that did not show in play. The
+  recipe keeps the freeze; `U13` is the reference for a live
+  encoder's objective
+  ([report](docs/results/2026-12-12-breakout-standardized-recipe-cut-run.md)).
+  The live encoder with an information-preserving term or a
+  per-location loss, named to the user on December 11, needs code and
+  its own declaration; the user has not chosen among the levers.
+- **A single mean's 288-game count spreads more than its game count**
+  ([control](docs/results/2026-12-12-breakout-mean-checkpoint-count-control.md)):
+  means sharing five or six checkpoints read 162 and 193 (`Q13`) and
+  130, 156 and 168 (`H13`) on the same cohorts. Dropping the 5.2M
+  checkpoint costs nothing in general (+12.7, standard error 6.7, over
+  three runs); the declared excess test fell just short (chi-square
+  7.62, bar 7.81). The extra spread of a difference is about 17 games
+  beside the 12 from the counts, so seed 13007's 6-point shortfall
+  above is not firm.
 
 ### What each lever did
 
@@ -196,6 +191,9 @@ December 11).
   way. Every sampled row from before December 7 carried the 1% mix.
 - The state's linear position readouts and an encoder's single-frame
   readout do not rank agents across ways of training.
+- A difference under about 30 games of 288 between two single averaged
+  agents is not read as an effect without a repeat: means that share
+  most checkpoints differ by up to 31 games on the same cohorts.
 - Runs with the same command up to a change are exact twins to that
   point; a restored agent is not a twin of a fresh one.
 - Seeds used: 22003, 1009 and 6007 (development), 5011 (held-out, used
@@ -268,15 +266,20 @@ December 11).
   (5.2M actions in 10.2 hours); a cell takes about two minutes on the
   card. Frozen evaluation also runs on llvmpipe (`VK_DRIVER_FILES` set
   to its ICD, no device id; 60 to 100 minutes and 10 GB per cell).
-- **Check `df -B1M /` before a queue** (51,565 MiB free on December
-  11). A 5.2M run writes about 7 GB; 36 cells write 8 GiB of frozen
+- **Check `df -B1M /` before a queue** (250,164 MiB free on December
+  12 after the cleanup the user asked for; record and plans in
+  `/x/Temp/kindle-cleanup-20261212/`). A 5.2M run writes about 7 GB; 36 cells write 8 GiB of frozen
   exports that duplicate kept weights and 2 GiB of guard journal
   copies. Remove the duplicates after each reading with the
   `plan_frozen.py` / `delete_frozen.py` pair (latest copy in
-  `cleanup-20261211b/` under the acting root), which deletes a frozen
-  export only when its tensors equal a kept file. Roots from before
-  November 15 are not thinned; `/tmp` is a RAM disk that a reboot
-  clears.
+  `cleanup-20261212b/` under the acting root), which deletes a frozen
+  export only when its tensors equal a kept file. The December 12
+  cleanup kept each finished run's last checkpoint and the sources of
+  every recipe mean, deleted other step checkpoints, initial weights
+  and partial files (117 GiB), packed guard journal copies into one
+  archive per guard directory and compressed logs over 1 MiB (72 GiB
+  into 6.4 GiB). Roots from before November 15 and array dumps are not
+  thinned; `/tmp` is a RAM disk that a reboot clears.
 - Nothing is chained; queues are launched by hand, each after its own
   pre-launch checks (boot identity, kernel faults, card users, memory,
   disk, pinned sources), never in the same command as a check.
