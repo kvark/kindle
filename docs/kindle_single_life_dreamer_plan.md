@@ -74,6 +74,17 @@ with a median of 434; the gate is not met.
 hundredth from 2.4M on never-used seed 15013 and is read in sampled
 play on twelve never-used cohorts.
 
+**`E15` read (December 13): the first gate-level reading in sampled
+play, on one seed.** Its mean passed the wall in 183 of 288 sampled
+games on twelve never-used cohorts (median 460.5; halves 87 and 96; no
+cut game; no serve wait); own play 176 and greedy play 178 read with it.
+The actor's entropy fell to 0.37 nats. Every declared test passed
+(training 516.8 over 4.4M to 5.2M)
+([report](results/2026-12-13-breakout-entropy-cut-sampled-gate.md)).
+As declared, the gate waits for a second never-used seed:
+[`E17`](experiments/2026-12-13-breakout-entropy-cut-second-seed.md),
+seed 17011, launched 08:19 UTC December 13.
+
 ## Breakout ledger, November 10 to December 11
 
 Moved here from `AGENTS.md` on December 11 (its text at commit `217e7e58`, unchanged except for link paths). It is a
