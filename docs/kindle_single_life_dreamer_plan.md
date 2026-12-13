@@ -85,6 +85,19 @@ As declared, the gate waits for a second never-used seed:
 [`E17`](experiments/2026-12-13-breakout-entropy-cut-second-seed.md),
 seed 17011, launched 08:19 UTC December 13.
 
+**`E17` read (December 13): the second seed passes; the Breakout gate
+is met.** `E15`'s command on never-used seed 17011: its mean passed the
+wall in 172 of 288 sampled games on twelve never-used cohorts (median
+456.5; halves 86 and 86; no cut game; longest serve wait 36 actions);
+own play 172, greedy 168; training 521.0 over 4.4M to 5.2M. Pooled over
+the two seeds, 355 of 576 sampled games pass the wall (61.6%, median
+459). By the two declarations the gate is recorded as met: the
+planner's level in DreamerV3's standard sampled play on two never-used
+seeds. Limits: two seeds of one command; `E17` is 11 games over the
+count bar; the 5.2M checkpoint alone is not at the level (51 and 66 of
+144), so the checkpoint average is part of the agent
+([report](results/2026-12-13-breakout-entropy-cut-second-seed.md)).
+
 ## Breakout ledger, November 10 to December 11
 
 Moved here from `AGENTS.md` on December 11 (its text at commit `217e7e58`, unchanged except for link paths). It is a
