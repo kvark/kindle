@@ -59,8 +59,10 @@ greedy play and the 1% mix are not the gate's play. A gate-level
 reading is then: in sampled play on twelve never-used cohorts, a
 median of 437 or more, 161 or more of 288 games past 432, each half 73
 of 144, no game cut below 864 and no serve wait. It is recorded as
-**not met**: no agent reads there (best `N90`'s mean, 145 of 288,
-median 434, on reused cohorts). Do not ask for a ruling on a
+**not met** until a second seed passes: `E15` (December 13) is the
+first gate-level reading in sampled play, on one seed (183 of 288,
+median 460.5); its declaration requires the same command on a second
+never-used seed (`E17`, running). Do not ask for a ruling on a
 borderline result; report "not met" and keep working.
 
 ### Where Breakout stands
@@ -107,8 +109,8 @@ of the cohorts 73 of 144; no game cut below 864):
   with a median of 504 and returns .985 of wide-paddle and .938 of
   narrow-paddle balls; the averaged agents on `D60`'s encoder return
   .981 to .983 and .938 to .943 in own play (`H13` .978 and .929).
-- **In sampled play, the gate's play since December 12, no agent is at
-  the level:** the averaged recipe agents pass the wall in 39% to 50%
+- **In sampled play, the gate's play since December 12, the recipe's
+  agents are not at the level:** they pass the wall in 39% to 50%
   of games (medians 428 to 432.5; `Q90`'s mean 131 of 288 on its own
   cohorts, the means of `T80`, `T50` and `Q90` 62 to 72 of 144, `Q13`
   62, `H13` 56, `U13` 41). The closest is `N90`, the recipe with the
@@ -143,15 +145,27 @@ of the cohorts 73 of 144; no game cut below 864):
   The live encoder with an information-preserving term or a
   per-location loss, named to the user on December 11, needs code and
   its own declaration; the user has not chosen among the levers.
-- **Running since 20:52 UTC December 12:** `E15`
-  ([declaration](docs/experiments/2026-12-12-breakout-entropy-cut-sampled-gate.md)),
-  the recipe on never-used seed 15013 with the actor's entropy
-  coefficient cut to a hundredth from update 150,000; `queue-82.json`,
-  unit `kindle-breakout-train82-20261212`, guards `guards-82`, plain
-  guard, about 10.2 hours (smoke passed 20:52 UTC). Then 42 cells in
-  sampled play, own play and greedily on the twelve never-used cohorts
-  listed in the declaration. Stop rules read with `episodes78.py`-style
-  tail reads only.
+- **`E15`, the entropy cut to a hundredth (read December 13): the first
+  gate-level reading in sampled play.** The recipe on never-used seed
+  15013 with the actor's entropy coefficient cut to a hundredth from
+  update 150,000 (`--actor-entropy-drop-update 150000
+  --actor-entropy-drop-factor 0.01`). Its mean of seven checkpoints,
+  sampled at temperature one without a mix on twelve never-used
+  cohorts, passes the wall in 183 of 288 games (median 460.5; halves 87
+  and 96; no cut game; no serve wait); own play 176, greedy 178. Every
+  declared test passed (training 516.8 over 4.4M to 5.2M). The actor's
+  entropy fell to 0.37 nats (`N90` about 1.1, `Q90` 2.3); balls
+  returned in sampled play .978 and .938, pace 28.5 actions per point
+  over 410 to 432
+  ([report](docs/results/2026-12-13-breakout-entropy-cut-sampled-gate.md)).
+- **Running since 08:19 UTC December 13:** `E17`
+  ([declaration](docs/experiments/2026-12-13-breakout-entropy-cut-second-seed.md)),
+  `E15`'s command on never-used seed 17011; `queue-84.json`, unit
+  `kindle-breakout-train84-20261213`, guards `guards-84`, plain guard,
+  about 10 hours, no smoke. Then 42 cells on the twelve never-used
+  cohorts of its declaration. **If its sampled reading passes the same
+  test, the gate is recorded as met; if not, it stays not met.** Stop
+  rules read with `scratch-scripts/episodes84.py` tail reads only.
 - **A single mean's 288-game count spreads more than its game count**
   ([control](docs/results/2026-12-12-breakout-mean-checkpoint-count-control.md)):
   means sharing five or six checkpoints read 162 and 193 (`Q13`) and
@@ -219,7 +233,7 @@ December 11).
 - Runs with the same command up to a change are exact twins to that
   point; a restored agent is not a twin of a fresh one.
 - Seeds used: 22003, 1009 and 6007 (development), 5011 (held-out, used
-  in development), 8017, 9029, 13007. Take never-used cohorts for a
+  in development), 8017, 9029, 13007, 15013, 17011. Take never-used cohorts for a
   gate reading (the queue files list the ones used).
 
 ### GPU and host
@@ -315,7 +329,7 @@ December 11).
   `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
   description is limited to 65,536 characters, so keep its status
   section current in place (last text sent:
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261212b.md`).
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261213.md`).
 
 ### World-model track and parked work
 
@@ -375,7 +389,7 @@ The **five-game goal is unfinished**:
 | [Boxing](docs/results/2026-10-25-cdp-cheap-boxing.md) |1M32:76.833/79.167,two learners with24/24 wins,in28m22s/28m13s|Both pass; broad reliability open|
 | [Freeway](docs/results/2026-10-25-cdp-cheap-freeway.md) |Aided1M32:31.042/32.000,two learners with24/24 successes,in28m17s/28m50s|Aid off during evaluation; broad reliability open|
 | [Pong](docs/results/2026-10-25-cdp-cheap-pong.md) |12M48/B16/R16:greedy15.208 on both learners,24/24 wins,in41m28s/41m31s|Greedy passes narrowly; sampled passes one of two|
-| [Breakout](docs/results/2026-11-02-cdp-breakout-replay-value1.md) | Guided CDP at 200k: sampled 70.750 / greedy 143.667 in 21m28s; [400k](docs/results/2026-11-03-cdp-breakout-budget400k.md): 92.792 / 173.708 in 43m37s. Clean fixed recipe (current work, above), 5.2M actions in 10.2 hours: averaged agents pass the first wall in 62% to 65% of 288 own-play games on seeds 8017, 5011 and 9029 (medians 461.5 to 483.5) and in 54% to 56% on seed 13007 (medians 435 and 445) | Gate since November 18 (user): the perfect-knowledge planner's level under sticky actions, a held-out median near 437 with most games past 432 (the planner: 27 of 40, median 504). Recorded as not met: since December 12 (user) the gate counts DreamerV3's standard sampled play (temperature one, no mix), where the agents pass the wall in 39% to 50% of games (best 145 of 288, median 434); own play and greedy play read at the level on three seeds. Original 864 / 90% gate retired; collapse after 2.2M actions unless the encoder is frozen |
+| [Breakout](docs/results/2026-11-02-cdp-breakout-replay-value1.md) | Guided CDP at 200k: sampled 70.750 / greedy 143.667 in 21m28s; [400k](docs/results/2026-11-03-cdp-breakout-budget400k.md): 92.792 / 173.708 in 43m37s. Clean fixed recipe (current work, above), 5.2M actions in 10.2 hours: averaged agents pass the first wall in 62% to 65% of 288 own-play games on seeds 8017, 5011 and 9029 (medians 461.5 to 483.5) and in 54% to 56% on seed 13007 (medians 435 and 445) | Gate since November 18 (user): the perfect-knowledge planner's level under sticky actions, a held-out median near 437 with most games past 432 (the planner: 27 of 40, median 504). Recorded as not met: since December 12 (user) the gate counts DreamerV3's standard sampled play (temperature one, no mix), where the recipe's agents pass the wall in 39% to 50% of games; with the actor's entropy cut to a hundredth from 2.4M, `E15` reads at the level on one seed (183 of 288, median 460.5) and a second seed (`E17`) is running; own play and greedy play read at the level on three seeds. Original 864 / 90% gate retired; collapse after 2.2M actions unless the encoder is frozen |
 | [Qbert](docs/results/2026-11-02-cdp-qbert-r20-seed18013.md) |Fixed240k/R20:greedy15,279.167/15,931.250 on16001/18013,24/24 first pyramids each,in25m58s/26m23s|One passing development learner andone fresh confirmation;sampled12,972.917/14,976.042 both fail15k. Earlier R24 failure remains; broad reliability open|
 
 Published long-run scores are aspirations,not matched-budget comparisons.
