@@ -253,12 +253,12 @@ December 11).
 - Set `MEGANEURA_DEVICE_ID=0x744c` in every GPU job. Queues run under
   the host guard as `systemd-run --user` units with `MemoryMax`; a
   queue's `host` block pins the boot id and the amdgpu srcversion.
-- **This boot** (id `7eea696d-…`, kernel 7.0.0-48, amdgpu srcversion
-  `2D617CF7524C5869599930A`, up since 04:54 UTC December 12) has no
-  GPU fault record. **A fault record on it stops GPU work until the
-  user reviews it:** save the evidence under the run root, no reset,
-  no further GPU job. The boot of December 2 to 12 (kernel 7.0.0-44)
-  ended without one. Seven faults on the boot before it (ring timeout,
+- **This boot** (id `18e65cf3-…`, kernel 7.0.0-48, amdgpu srcversion
+  `2D617CF7524C5869599930A`, Mesa 26.2.4, up since 05:54 UTC December
+  14) has no GPU fault record. **A fault record on it stops GPU work
+  until the user reviews it:** save the evidence under the run root, no
+  reset, no further GPU job. The boots of December 12 to 14 (Mesa
+  26.0.8) and December 2 to 12 (kernel 7.0.0-44) ended without one. Seven faults on the boot before it (ring timeout,
   mode-1 reset, VRAM lost; six in frozen-inference jobs) were each
   reviewed by the user except the last (05:06 UTC December 1, evidence
   in `gpu-fault-20261201-0506/` under the transplant root); those
@@ -302,11 +302,14 @@ December 11).
   confirm to the peer, and `thaw` after its release and a dated
   kernel-log check. The frozen trainer keeps its VRAM, the job's time
   limit keeps counting, and the pause is disclosed in the report.
-- **Boot smoke of December 12** (`queue-80-boot-smoke.json`,
-  `scratch-scripts/bootcheck80b.py`): yesterday's 32,768-action smoke
-  repeats on kernel 7.0.0-48 in every reported number and every tensor
-  (134.7 against 132.3 actions per second, the same 4,511 MiB peak),
-  and a stored cell repeats game for game. Checkpoint files of twin
+- **Boot smoke of December 14** (`queue-86-boot-smoke.json`,
+  `scratch-scripts/bootcheck86.py`, `analysis/bootcheck86.txt`):
+  `E15`'s 32,768-action smoke of December 12 repeats under Mesa 26.2.4
+  in every reported number and every tensor (141.4 against 145.6
+  actions per second, the same 4,511 MiB peak), and `E17`'s stored
+  sampled cell on cohort 4000039143 repeats game for game. The
+  December 12 smoke (`queue-80-boot-smoke.json`, `bootcheck80b.py`)
+  did the same on kernel 7.0.0-48. Checkpoint files of twin
   runs differ byte for byte while their tensors are equal, so compare
   tensors, not file hashes (`bootcheck80.py` did the latter and also
   stopped at timing fields).
