@@ -32,8 +32,22 @@ Kindle builds against upstream Meganeura main, pinned at `e3215fa2`
 since November 15
 ([switch report](docs/results/2026-11-10-meganeura-main-switch.md)); the
 fork's `MEGANEURA_COMMAND_CACHE`/`IMAGE_VIEWS`/`CONVOLUTION_*`/`COPY_COMPOSITION`
-flags are inert. The installed extension is the build of commit
-`1ceaa242` (sha256 prefix `e58d51c6`). **Run every heavy job, CPU
+flags are inert. **December 15 cleanup (user: remove the retired
+code):** commits `ddcc5d13` and `af45dbec` removed about 67,000 lines
+of retired experiments (standalone world models, teacher guidance and
+expert imitation, the actor and target variants, open-loop and prior
+supervision, two-frame, crop and 128/160 inputs, BF16, the video
+encoder, JAX-parity references, closed diagnostics); the tree keeps
+the recipe's path and the options the other games used, and the
+removed code stays in Git at `f8716112`. The installed extension is
+the build of `af45dbec` (sha256 prefix `689ccccf`); with the pinned
+pruned driver `atari_vector_d.py` in the acting root it repeats `E15`'s
+32,768-action smoke in every learner report, transition and tensor and
+`E17`'s cell on cohort 4000039143 game for game (`queue-87`/`queue-88`,
+`scratch-scripts/bootcheck88.py`, `analysis/bootcheck88.txt`). The
+older drivers (`atari_vector_c.py` and the queues before December 15)
+need the previous build of `1ceaa242` (`e58d51c6`), kept in
+`native-backup-1ceaa242/` under the acting root. **Run every heavy job, CPU
 analysis included, as a memory-capped `systemd-run --user` unit**; a
 bare `cargo test` peaked at 17.6 GB and the OOM killer took the session
 down. Do not run `maturin develop` while a GPU queue runs. Units have
@@ -81,7 +95,8 @@ from 4.0M through 5.2M.** Since December 13 the actor's entropy
 coefficient is cut to a hundredth from the same update
 (`--actor-entropy-drop-update 150000 --actor-entropy-drop-factor
 0.01`); the reference command is the training job of `queue-84.json`
-in root `/x/Temp/kindle-breakout-acting-20261207` (`E17`; 10.0 hours
+in root `/x/Temp/kindle-breakout-acting-20261207`, run since December
+15 through `atari_vector_d.py` (`E17`; 10.0 hours
 at 144.5 actions per second, 7.0 GiB; before the cut `queue-66.json`,
 `Q90`), the mean is
 `scratch-scripts/average_checkpoints.py OUT 5200000 … 4000000`, and a
@@ -344,7 +359,7 @@ December 11).
   `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
   description is limited to 65,536 characters, so keep its status
   section current in place (last text sent:
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261213b.md`).
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261215.md`).
 
 ### World-model track and parked work
 
@@ -355,14 +370,15 @@ held-out tracking 110/90/72/51/37 of about 115 at one to thirty-two
 steps, 70% to 81% of the
 [sticky-action oracle](docs/results/2026-11-14-breakout-sticky-oracle.md));
 root `/x/Temp/kindle-world-scale-20261110`, driver
-`python/examples/breakout_world_scale.py`. Its latent-overshooting
+`python/examples/breakout_world_scale.py` (removed from the tree on
+December 15, at `f8716112`). Its latent-overshooting
 variant was OOM-killed before its first evaluation and has not been
 rerun. The guided pixel-objective and CDP agents of November 10 to 12
 (200k and 400k actions, greedy 44 to 223) are superseded by the clean
 recipe. The cumulative-survival learner
 (`kindle-world-survival-loss-learning-20261110.service`) ended with the
-previous boot; **do not restart it without the user, and keep its two
-run roots** and the four kept `kindle-world-*-20261109` roots. CDP on
+previous boot (its code is only at `f8716112` now); **do not restart
+it without the user, and keep its two run roots** and the four kept `kindle-world-*-20261109` roots. CDP on
 the other games and the five-game campaign stay parked.
 
 ### Open, for the user

@@ -254,7 +254,8 @@ single episode 414.
 First-run root
 `/x/Temp/kindle-breakout-world96-agent-20261110` (unit finished). World-model root `/x/Temp/kindle-world-scale-20261110`; driver
 `python/examples/breakout_world_scale.py` (`probe` mode runs the state readout
-on any checkpoint). These are development screens on reused seed 41001 and
+on any checkpoint; removed from the tree on December 15 with the other
+retired experiments, kept in Git at `f8716112`). These are development screens on reused seed 41001 and
 reused origins, not held-out qualification. CDP and the five-game campaign
 stay parked.
 

@@ -98,6 +98,17 @@ count bar; the 5.2M checkpoint alone is not at the level (51 and 66 of
 144), so the checkpoint average is part of the agent
 ([report](results/2026-12-13-breakout-entropy-cut-second-seed.md)).
 
+**Code cleanup (December 15, at the user's request).** Commits
+`ddcc5d13` and `af45dbec` removed about 67,000 lines of code that only
+retired experiments used (the standalone world-model learners, teacher
+guidance and expert imitation, actor and target variants, open-loop
+and prior supervision, two-frame, crop and 128/160 inputs, BF16, the
+video encoder, JAX-parity references and closed diagnostics); the
+reports above name some of those tools, which stay in Git at
+`f8716112`. With the pruned build, `E15`'s 32,768-action smoke repeats
+in every learner report, transition and checkpoint tensor, and `E17`'s
+sampled cell on cohort 4000039143 repeats game for game.
+
 ## Breakout ledger, November 10 to December 11
 
 Moved here from `AGENTS.md` on December 11 (its text at commit `217e7e58`, unchanged except for link paths). It is a
