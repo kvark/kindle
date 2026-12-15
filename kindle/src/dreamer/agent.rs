@@ -3,33 +3,9 @@
 mod vector;
 
 #[cfg(test)]
-mod actor_width_tests;
-#[cfg(test)]
-mod completed_value_tests;
-#[cfg(test)]
-mod dynamics_gradients;
-#[cfg(test)]
-mod dynamics_tests;
-#[cfg(test)]
-mod expected_value_tests;
-#[cfg(test)]
 mod exploration;
 #[cfg(test)]
-mod gradient_contributions;
-#[cfg(test)]
-mod latent_shape_tests;
-#[cfg(test)]
-mod optimizer_replay;
-#[cfg(test)]
-mod residual_actor_tests;
-#[cfg(test)]
 mod rgb96_tests;
-#[cfg(test)]
-mod rgb_stride_tests;
-#[cfg(test)]
-mod upstream_reference;
-#[cfg(test)]
-mod world_rollout_tests;
 pub use vector::{FeatureVectorAgent, VectorDreamerAgent};
 
 use std::fs;
@@ -71,7 +47,6 @@ use crate::vision::{Observation, PROJECTION_SEED, PerceptionIdentity, Perception
 
 const CHECKPOINT_FORMAT: u32 = 3;
 const CHECKPOINT_ARCHITECTURE: &str = "dreamerv3-visual-features";
-const CROPPED_CHECKPOINT_ARCHITECTURE: &str = "dreamerv3-visual-features-rgb-crop-v1";
 const CHECKPOINT_METADATA: &str = "metadata.json";
 const RNG_POLICY: u64 = 0x706f_6c69_6379_0001;
 const RNG_LIVE_POSTERIOR: u64 = 0x6c69_7665_706f_7374;
@@ -79,9 +54,7 @@ const RNG_REPLAY: u64 = 0x7265_706c_6179_0001;
 const RNG_REPLAY_PREFIX: u64 = 0x7265_706c_7072_6566;
 const RNG_TRAIN_POSTERIOR: u64 = 0x7472_6169_6e70_6f73;
 const RNG_IMAGINATION: u64 = 0x696d_6167_696e_6501;
-const RNG_OPEN_LOOP: u64 = 0x6f70_656e_6c6f_6f70;
 const RNG_DIAGNOSTIC: u64 = 0x6469_6167_6e6f_7374;
-const RNG_WORLD_ROLLOUT: u64 = 0x776f_726c_6472_6f6c;
 const RNG_RESUME: u64 = 0x7265_7375_6d65_0001;
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -115,12 +88,8 @@ fn single_stream() -> usize {
     1
 }
 
-fn checkpoint_architecture(config: &DreamerConfig) -> &'static str {
-    if config.observation_crop.is_some() {
-        CROPPED_CHECKPOINT_ARCHITECTURE
-    } else {
-        CHECKPOINT_ARCHITECTURE
-    }
+fn checkpoint_architecture(_config: &DreamerConfig) -> &'static str {
+    CHECKPOINT_ARCHITECTURE
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -148,8 +117,6 @@ pub struct WorldMetrics {
     pub reconstruction_loss: f32,
     pub future_prediction_loss: f32,
     pub exploration_loss: f32,
-    pub encoder_regularization: f32,
-    pub encoder_spread: f32,
     /// Unclipped posterior-to-prior KL before either free-nat floor.
     pub raw_kl: f32,
     pub dynamics_kl: f32,
@@ -163,27 +130,6 @@ pub struct WorldMetrics {
     /// Their frozen actor/critic heads route gradients into the posterior only.
     pub initial_policy_loss: f32,
     pub initial_value_loss: f32,
-    /// Trusted-action loss through the frozen actor, before scale/warmup gating.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expert_imitation_loss: Option<f32>,
-    /// World scale before actor-update gating, reported for actor-only decay.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expert_imitation_scale: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_loop_supervision: Option<OpenLoopMetrics>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub color_centroid_supervision: Option<ColorCentroidMetrics>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prior_continuation_loss: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prior_continuation_valid_fraction: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prior_reward_loss: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prior_reward_valid_fraction: Option<f32>,
-    /// Direct pixel loss of the prior rollout after the observed prefix.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prior_rollout_loss: Option<f32>,
     pub replay_reward_prediction_mean: f32,
     pub replay_reward_target_mean: f32,
     pub replay_reward_mae: f32,
@@ -205,58 +151,11 @@ pub struct WorldMetrics {
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
-pub struct ColorCentroidMetrics {
-    pub loss: f32,
-    pub valid_fraction: f32,
-}
-
-#[derive(Clone, Debug, Default, serde::Serialize)]
-pub struct OpenLoopMetrics {
-    pub total_loss: f32,
-    pub prediction_loss: f32,
-    pub reward_loss: f32,
-    pub continuation_loss: f32,
-    pub valid_fraction: f32,
-}
-
-#[derive(Clone, Debug, Default, serde::Serialize)]
-pub struct ExpertImitationMetrics {
-    /// Weighted cross-entropy averaged over every replay row, before scale.
-    pub loss: f32,
-    pub labeled_rows: usize,
-    pub weight_sum: f32,
-    /// Scheduled scale before the separate actor-update gate; absent for legacy constant weighting.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scale: Option<f32>,
-}
-
-#[derive(Clone, Debug, Default, serde::Serialize)]
-pub struct ReplayActorMetrics {
-    pub loss: f32,
-    pub completed_rows: usize,
-    pub positive_rows: usize,
-    pub weight_sum: f32,
-}
-
-#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct BehaviorMetrics {
     pub total_loss: f32,
     pub policy_loss: f32,
     /// One when the policy objective contributes gradients, otherwise zero.
     pub actor_update_scale: f32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expert_imitation: Option<ExpertImitationMetrics>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub replay_actor: Option<ReplayActorMetrics>,
-    /// Valid replay rows whose value targets use completed observed returns.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub completed_value_rows: Option<usize>,
-    /// Unscaled normalized return loss; its coefficient is actor_dynamics_scale * policy.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dynamics_actor_loss: Option<f32>,
-    /// Normalized one-step action expectation before the policy loss scale.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_value_actor_loss: Option<f32>,
     pub value_loss: f32,
     pub replay_value_loss: f32,
     /// Mean categorical entropy before trajectory weighting.
@@ -277,8 +176,6 @@ pub struct BehaviorMetrics {
 pub struct LearnReport {
     pub learner_step: u64,
     pub replay_len: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub replay_sampling: Option<super::replay::ReplaySamplingReport>,
     pub world: WorldMetrics,
     pub behavior: BehaviorMetrics,
     pub timing: LearnTiming,
@@ -287,10 +184,6 @@ pub struct LearnReport {
 /// Wall time includes the GPU waits and host transfers performed by each stage.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct LearnTiming {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dynamics_snapshot_seconds: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_value_snapshot_seconds: Option<f64>,
     pub replay_seconds: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replay_context_seconds: Option<f64>,
@@ -311,12 +204,6 @@ struct PosteriorBatch {
 
 #[derive(Default)]
 struct BehaviorTrainingBatch {
-    replay_actor_target: Vec<f32>,
-    replay_actor_completed_rows: usize,
-    replay_actor_positive_rows: usize,
-    completed_value_rows: usize,
-    expert_action_target: Vec<f32>,
-    expert_labeled_rows: usize,
     action_target: Vec<f32>,
     imagined_weight: Vec<f32>,
     imagined_value_target: Vec<f32>,
@@ -350,34 +237,6 @@ struct BehaviorTrainingBatch {
     replay_continuation_mae: f32,
 }
 
-impl BehaviorTrainingBatch {
-    fn apply_device_report(&mut self, r: [f32; 25]) {
-        self.imagined_reward_mean = r[0];
-        self.imagined_intrinsic_reward_mean = r[1];
-        self.replay_intrinsic_reward_mean = r[2];
-        self.imagined_continuation_mean = r[3];
-        self.return_mean = r[4];
-        self.return_scale = r[5];
-        self.advantage_abs_mean = r[6];
-        self.weighted_advantage_abs_mean = r[7];
-        self.replay_reward_prediction_mean = r[8];
-        self.replay_reward_target_mean = r[9];
-        self.replay_reward_mae = r[10];
-        self.rewarded_prediction_mean = r[11];
-        self.unrewarded_prediction_mean = r[12];
-        self.rewarded_count = r[13] as usize;
-        self.positive_reward_prediction_mean = r[14];
-        self.zero_reward_prediction_mean = r[15];
-        self.negative_reward_prediction_mean = r[16];
-        self.positive_reward_count = r[17] as usize;
-        self.zero_reward_count = r[18] as usize;
-        self.negative_reward_count = r[19] as usize;
-        self.replay_continuation_prediction_mean = r[20];
-        self.replay_continuation_target_mean = r[21];
-        self.replay_continuation_mae = r[22];
-    }
-}
-
 #[derive(Default)]
 struct PriorRollout {
     rewards: Vec<f32>,
@@ -403,8 +262,6 @@ struct DreamerRngs {
     replay_prefix: ChaCha12Rng,
     train_posterior: ChaCha12Rng,
     imagination: ChaCha12Rng,
-    open_loop: ChaCha12Rng,
-    world_rollout: ChaCha12Rng,
 }
 
 impl DreamerRngs {
@@ -416,8 +273,6 @@ impl DreamerRngs {
             replay_prefix: ChaCha12Rng::seed_from_u64(seed ^ RNG_REPLAY_PREFIX),
             train_posterior: ChaCha12Rng::seed_from_u64(seed ^ RNG_TRAIN_POSTERIOR),
             imagination: ChaCha12Rng::seed_from_u64(seed ^ RNG_IMAGINATION),
-            open_loop: ChaCha12Rng::seed_from_u64(seed ^ RNG_OPEN_LOOP),
-            world_rollout: ChaCha12Rng::seed_from_u64(seed ^ RNG_WORLD_ROLLOUT),
         }
     }
 
@@ -469,7 +324,6 @@ pub struct DreamerCore {
     device_copies: DeviceCopies,
     uniforms_gpu: super::uniform_gpu::UniformGpu,
     means_gpu: Option<super::categorical_gpu::CategoricalGpu>,
-    targets_gpu: Option<super::targets_gpu::TargetsGpu>,
     config: DreamerConfig,
     perception_identity: Option<PerceptionIdentity>,
     bins: TwoHotBins,
@@ -478,7 +332,7 @@ pub struct DreamerCore {
     rngs: DreamerRngs,
     return_normalizer: PercentileNormalizer,
     world_train: Session,
-    world_posterior: Option<Session>,
+    world_posterior: Session,
     replay_prefix: Option<Session>,
     world_observe_live: Session,
     imagination: Session,
@@ -505,54 +359,6 @@ pub struct DreamerCore {
 
 impl DreamerCore {
     pub fn new(config: DreamerConfig) -> Result<Self, blade_graphics::NotSupportedError> {
-        assert!(
-            config.world_survival_scale.is_none(),
-            "cumulative survival is standalone world only"
-        );
-        assert!(
-            !config.rgb_event_heads,
-            "RGB event heads are standalone world only"
-        );
-        assert!(
-            !config.rgb_wide_motion,
-            "wide motion is standalone world only"
-        );
-        assert!(
-            !config.rgb_late_action,
-            "late action is standalone world only"
-        );
-        assert!(
-            config.world_action_features.is_none(),
-            "action features are standalone world only"
-        );
-        assert!(
-            !config.world_mean_latents,
-            "mean latent state is standalone world only"
-        );
-        assert!(
-            config.rgb_color_attention.is_none(),
-            "color attention is standalone world only"
-        );
-        assert!(
-            !config.rgb_spatial_fusion,
-            "spatial fusion is standalone world only"
-        );
-        assert!(
-            config.rgb_history_palette.is_none(),
-            "history palette is standalone world only"
-        );
-        assert!(
-            !config.world_image_feedback,
-            "image feedback is standalone world only"
-        );
-        assert!(
-            !config.rgb_spatial_decoder || config.rgb_context_lag.is_some(),
-            "autoregressive spatial history is standalone world only"
-        );
-        assert!(
-            !config.world_gaussian,
-            "Gaussian state is standalone world only"
-        );
         let gpu = Arc::new(crate::init_gpu_context()?);
         Ok(Self::with_gpu(config, gpu))
     }
@@ -589,9 +395,6 @@ impl DreamerCore {
         core.environment_step = metadata.environment_step;
         core.return_normalizer
             .restore(metadata.return_low, metadata.return_high);
-        if let Some(targets) = &mut core.targets_gpu {
-            targets.restore_normalizer([metadata.return_low, metadata.return_high]);
-        }
         if let (Some(bonus), Some(state)) = (&mut core.visitation, metadata.visitation) {
             bonus.restore(state);
         }
@@ -609,90 +412,14 @@ impl DreamerCore {
     }
 
     pub fn with_gpu(config: DreamerConfig, gpu: Arc<blade_graphics::Context>) -> Self {
-        assert!(
-            config.world_survival_scale.is_none(),
-            "cumulative survival is standalone world only"
-        );
-        assert!(
-            !config.rgb_event_heads,
-            "RGB event heads are standalone world only"
-        );
-        assert!(
-            !config.rgb_wide_motion,
-            "wide motion is standalone world only"
-        );
-        assert!(
-            !config.rgb_late_action,
-            "late action is standalone world only"
-        );
-        assert!(
-            config.world_action_features.is_none(),
-            "action features are standalone world only"
-        );
-        assert!(
-            !config.world_mean_latents,
-            "mean latent state is standalone world only"
-        );
-        assert!(
-            config.rgb_color_attention.is_none(),
-            "color attention is standalone world only"
-        );
-        assert!(
-            !config.rgb_spatial_fusion,
-            "spatial fusion is standalone world only"
-        );
-        assert!(
-            config.rgb_history_palette.is_none(),
-            "history palette is standalone world only"
-        );
-        assert!(
-            !config.world_image_feedback,
-            "image feedback is standalone world only"
-        );
-        assert!(
-            !config.rgb_spatial_decoder || config.rgb_context_lag.is_some(),
-            "autoregressive spatial history is standalone world only"
-        );
-        assert!(
-            !config.world_gaussian,
-            "Gaussian state is standalone world only"
-        );
         config.validate();
-        assert!(
-            !config.replay_value_completed || std::env::var_os("KINDLE_DEVICE_TARGETS").is_none(),
-            "completed replay values require CPU target construction"
-        );
-        assert!(
-            config.replay_actor_scale.is_none()
-                || std::env::var_os("KINDLE_DEVICE_TARGETS").is_none(),
-            "completed-return actor requires CPU target construction"
-        );
-        assert!(
-            config.actor_dynamics_scale.is_none()
-                || std::env::var_os("KINDLE_DEVICE_TARGETS").is_none(),
-            "actor dynamics requires CPU target construction"
-        );
-        assert!(
-            !config.actor_expected_value || std::env::var_os("KINDLE_DEVICE_TARGETS").is_none(),
-            "expected-value actor requires CPU target construction"
-        );
         let starts = config.batch_size * config.batch_length;
         let imagined_rows = starts * config.imagination_length;
         let replay_rows = config.batch_size * (config.batch_length - 1);
 
         let world_train_config = world_training_config(&config);
-        let staged_world = config.world_backprop_length == config.batch_length
-            && config.world_microbatch_size() == config.batch_size
-            && config.training_precision == super::config::TrainingPrecision::Bf16
-            && config.video_encoder.is_none()
-            && config.world_prediction_length == 0
-            && config.world_pixel_loss == super::world_learner::PixelLoss::SquaredError
-            && !config.rgb_spatial_decoder;
-        let world_train_graph = if staged_world {
-            world::build_staged_training_graph(&world_train_config)
-        } else {
-            world::build_training_graph(&world_train_config, config.world_backprop_length)
-        };
+        let world_train_graph =
+            world::build_training_graph(&world_train_config, config.world_backprop_length);
         let world_observe_live_graph = world::build_observe_graph(&config, 1);
         let imagination_graph = world::build_imagination_graph(&config);
         let world_transition_live_graph = world::build_transition_graph(&config, 1);
@@ -705,44 +432,32 @@ impl DreamerCore {
         );
         let policy_live_graph = behavior::build_actor_inference_graph(&config, 1);
 
-        let prepare_outputs = if staged_world {
-            let count = 2 + usize::from(config.uses_disagreement());
-            (world_train_graph.outputs().len() - count..world_train_graph.outputs().len()).collect()
-        } else {
-            Vec::new()
-        };
-        let mut world_train = super::runtime::build_prepared_training_session(
-            &world_train_graph,
+        let mut world_train =
+            super::runtime::build_training_session(&world_train_graph, &gpu, &world_train_config);
+        let mut world_posterior = build_session(
+            &world::build_posterior_graph(&config),
             &gpu,
-            &world_train_config,
-            prepare_outputs,
+            Mode::Inference,
+            false,
         );
-        let mut world_posterior = (!staged_world).then(|| {
-            super::runtime::build_learner_inference_session(
-                &world::build_posterior_graph(&config),
-                &gpu,
-                &config,
-            )
-        });
         let mut replay_prefix = (config.replay_context > 1).then(|| {
-            super::runtime::build_learner_inference_session(
+            build_session(
                 &world::build_replay_prefix_graph(&config),
                 &gpu,
-                &config,
+                Mode::Inference,
+                false,
             )
         });
         let mut world_observe_live =
             build_session(&world_observe_live_graph, &gpu, Mode::Inference, false);
-        let mut imagination =
-            super::runtime::build_learner_inference_session(&imagination_graph, &gpu, &config);
+        let mut imagination = build_session(&imagination_graph, &gpu, Mode::Inference, false);
         let mut world_transition_live =
             build_session(&world_transition_live_graph, &gpu, Mode::Inference, false);
         let mut world_heads_live =
             build_session(&world_head_live_graph, &gpu, Mode::Inference, false);
         let mut behavior_train =
             super::runtime::build_training_session(&behavior_train_graph, &gpu, &config);
-        let mut behavior_slow =
-            super::runtime::build_learner_inference_session(&behavior_slow_graph, &gpu, &config);
+        let mut behavior_slow = build_session(&behavior_slow_graph, &gpu, Mode::Inference, false);
         let mut policy_live = build_session(&policy_live_graph, &gpu, Mode::Inference, false);
 
         initialize_d3(&mut world_train, &world_train_graph, config.seed);
@@ -759,10 +474,8 @@ impl DreamerCore {
         ] {
             share_matching(&mut world_train, target, "world.");
         }
-        if let Some(posterior) = &mut world_posterior {
-            share_matching(&mut world_train, posterior, "world.");
-            share_matching(&mut world_train, posterior, "encoder.");
-        }
+        share_matching(&mut world_train, &mut world_posterior, "world.");
+        share_matching(&mut world_train, &mut world_posterior, "encoder.");
         if let Some(prefix) = &mut replay_prefix {
             share_matching(&mut world_train, prefix, "world.");
             share_matching(&mut world_train, prefix, "encoder.");
@@ -783,18 +496,6 @@ impl DreamerCore {
                     Arc::clone(&gpu),
                     &TwoHotBins::new(config.value_bins),
                     config.batch_size * config.batch_length * (config.imagination_length + 1),
-                )
-            }),
-            targets_gpu: std::env::var_os("KINDLE_DEVICE_TARGETS").map(|_| {
-                assert!(std::env::var_os("KINDLE_DEVICE_MEANS").is_some());
-                assert!(
-                    world_posterior.is_none(),
-                    "resident targets require staged world training"
-                );
-                super::targets_gpu::TargetsGpu::new(
-                    Arc::clone(&gpu),
-                    &config,
-                    &TwoHotBins::new(config.value_bins),
                 )
             }),
             gpu,
@@ -914,9 +615,7 @@ impl DreamerCore {
             ("world_gradient", &mut self.world_train),
             ("behavior_gradient", &mut self.behavior_train),
         ];
-        if let Some(posterior) = &mut self.world_posterior {
-            sessions.push(("posterior", posterior));
-        }
+        sessions.push(("posterior", &mut self.world_posterior));
         for (name, session) in sessions {
             let mut durations = Vec::new();
             let mut gpu_durations = Vec::new();
@@ -995,13 +694,6 @@ impl DreamerCore {
             .expect("diagnostic decoder initialized");
         decoder.set_input("deter", &self.deter);
         decoder.set_input("stoch", &self.stoch);
-        if self.config.rgb_spatial_decoder {
-            // Diagnostic render without a context frame; training supplies one.
-            decoder.set_input(
-                "decoder_history",
-                &vec![0.0; 2 * self.config.observation_dim()],
-            );
-        }
         decoder.step();
         decoder.wait();
         let mut observation = vec![0.0; self.config.prediction_dim()];
@@ -1237,10 +929,6 @@ impl DreamerCore {
         fs::rename(&behavior_temporary, checkpoint.join(CHECKPOINT_BEHAVIOR))?;
         fs::rename(&slow_temporary, checkpoint.join(CHECKPOINT_SLOW_VALUE))?;
 
-        if let Some(targets) = &mut self.targets_gpu {
-            let [low, high] = targets.normalizer_state();
-            self.return_normalizer.restore(low, high);
-        }
         let (return_low, return_high) = self.return_normalizer.state();
         let metadata = CheckpointMetadata {
             format: CHECKPOINT_FORMAT,
@@ -1466,44 +1154,6 @@ impl DreamerCore {
             self.recompute_replay_context(&mut batch);
             timing.replay_context_seconds = Some(stage.elapsed().as_secs_f64());
         }
-        for (enabled, prefix) in [
-            (
-                self.config.actor_dynamics_scale.is_some(),
-                "dynamics_parameter_",
-            ),
-            (self.config.actor_expected_value, "expected_parameter_"),
-        ] {
-            if !enabled {
-                continue;
-            }
-            let stage = Instant::now();
-            let names = self
-                .behavior_train
-                .plan()
-                .input_buffers
-                .iter()
-                .filter_map(|(name, _)| {
-                    name.strip_prefix(prefix)
-                        .map(|parameter| (parameter.to_owned(), name.clone()))
-                })
-                .collect::<Vec<_>>();
-            assert!(!names.is_empty());
-            let copies = names
-                .iter()
-                .map(|(parameter, input)| DeviceCopy {
-                    source: (&self.world_train, ExternalSlot::Parameter(parameter)),
-                    target: (&self.behavior_train, input),
-                    target_offset_bytes: 0,
-                })
-                .collect::<Vec<_>>();
-            self.device_copies.copy(&copies);
-            let seconds = Some(stage.elapsed().as_secs_f64());
-            if self.config.actor_expected_value {
-                timing.expected_value_snapshot_seconds = seconds;
-            } else {
-                timing.dynamics_snapshot_seconds = seconds;
-            }
-        }
         let stage = Instant::now();
         let posterior = self.sample_posterior_batch(&batch);
         timing.posterior_seconds = stage.elapsed().as_secs_f64();
@@ -1512,10 +1162,6 @@ impl DreamerCore {
         // its frozen critic routes that auxiliary gradient into the RSSM.
         let stage = Instant::now();
         let mut behavior_batch = self.imagine_and_target(&batch, &posterior);
-        (
-            behavior_batch.expert_action_target,
-            behavior_batch.expert_labeled_rows,
-        ) = batch.expert_targets(&self.config);
         timing.imagination_seconds = stage.elapsed().as_secs_f64();
         let stage = Instant::now();
         let world = self.train_world(&batch, &posterior, &mut behavior_batch);
@@ -1538,7 +1184,6 @@ impl DreamerCore {
         Some(LearnReport {
             learner_step: self.learner_step,
             replay_len: self.replay.len(),
-            replay_sampling: batch.sampling,
             world,
             behavior,
             timing,
@@ -1591,16 +1236,7 @@ impl DreamerCore {
 
     #[cfg(test)]
     fn posterior_session(&self) -> &Session {
-        self.world_posterior.as_ref().unwrap_or(&self.world_train)
-    }
-
-    fn posterior_output(&self, index: usize) -> usize {
-        if self.world_posterior.is_some() {
-            index
-        } else {
-            self.world_train.num_outputs() - 2 - usize::from(self.config.uses_disagreement())
-                + index
-        }
+        &self.world_posterior
     }
 
     fn recompute_replay_context(&mut self, batch: &mut SequenceBatch) {
@@ -1647,13 +1283,7 @@ impl DreamerCore {
         let size = self.config.network();
         let rows = self.config.batch_size;
         let length = self.config.batch_length;
-        let staged = self.world_posterior.is_none();
-        let deter_output = self.posterior_output(0);
-        let stoch_output = self.posterior_output(1);
-        let session = self
-            .world_posterior
-            .as_mut()
-            .unwrap_or(&mut self.world_train);
+        let session = &mut self.world_posterior;
         session.set_input("initial_deter", &batch.initial_deter);
         session.set_input("initial_stoch", &batch.initial_stoch);
         let mut uniform_targets = Vec::with_capacity(length);
@@ -1667,11 +1297,7 @@ impl DreamerCore {
             ] {
                 session.set_input(&format!("{name}_{time}"), data);
             }
-            let (name, values) = match &batch.pixels {
-                Some(pixels) => ("pixels", &pixels[time]),
-                None => ("observation", &batch.observations[time]),
-            };
-            session.set_input(&format!("{name}_{time}"), values);
+            session.set_input(&format!("observation_{time}"), &batch.observations[time]);
             uniform_targets.push((
                 session.input_buffer(&format!("uniforms_{time}")).unwrap(),
                 rows * size.stoch * size.classes,
@@ -1681,20 +1307,13 @@ impl DreamerCore {
             .fill(&mut self.rngs.train_posterior, &uniform_targets);
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:posterior_inputs_ready");
-        if staged {
-            session.set_grad_accumulate(1);
-            session.prepare_step();
-        } else {
-            session.step();
-        }
+        session.step();
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:posterior_submitted");
         let mut deter = vec![0.0; length * rows * size.deter];
         let mut stoch = vec![0.0; length * rows * size.stoch * size.classes];
-        self.readback.read(
-            session,
-            &mut [(deter_output, &mut deter), (stoch_output, &mut stoch)],
-        );
+        self.readback
+            .read(session, &mut [(0, &mut deter), (1, &mut stoch)]);
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:posterior_readback_done");
         PosteriorBatch {
@@ -1715,16 +1334,7 @@ impl DreamerCore {
         posterior: &PosteriorBatch,
         behavior: &mut BehaviorTrainingBatch,
     ) -> WorldMetrics {
-        if self.config.expert_world_gradient()
-            && let Some(expert) = &self.config.expert_imitation
-            && expert.decay.is_some()
-        {
-            self.world_train.set_input(
-                "expert_imitation_scale",
-                &[expert.world_scale_at_update(self.learner_step + 1)],
-            );
-        }
-        if self.config.actor_critic_gradient || self.config.expert_world_gradient() {
+        if self.config.actor_critic_gradient {
             self.world_train.set_input(
                 "actor_update_scale",
                 &[self.config.actor_update_scale(self.learner_step)],
@@ -1751,20 +1361,10 @@ impl DreamerCore {
                 &[-self.config.actor_entropy_at(self.learner_step)],
             );
         }
-        let staged = self.world_posterior.is_none();
-        if !staged {
-            self.world_train
-                .set_grad_accumulate(pass_count.try_into().unwrap());
-            self.world_train.zero_grad();
-        }
+        self.world_train
+            .set_grad_accumulate(pass_count.try_into().unwrap());
+        self.world_train.zero_grad();
         let mut metrics = WorldMetrics {
-            expert_imitation_scale: self.config.expert_imitation.as_ref().and_then(|expert| {
-                expert
-                    .decay
-                    .as_ref()
-                    .filter(|decay| decay.actor_only && expert.world_gradient)
-                    .map(|_| expert.world_scale_at_update(self.learner_step + 1))
-            }),
             ..WorldMetrics::default()
         };
 
@@ -1782,63 +1382,52 @@ impl DreamerCore {
                 } else {
                     &posterior.stoch[start - 1]
                 };
-                if !staged {
-                    self.world_train.set_input(
-                        "initial_deter",
-                        row_slice(initial_deter, first_row, microbatch_rows, network.deter),
-                    );
-                    self.world_train.set_input(
-                        "initial_stoch",
-                        row_slice(initial_stoch, first_row, microbatch_rows, stochastic_width),
-                    );
-                }
+                self.world_train.set_input(
+                    "initial_deter",
+                    row_slice(initial_deter, first_row, microbatch_rows, network.deter),
+                );
+                self.world_train.set_input(
+                    "initial_stoch",
+                    row_slice(initial_stoch, first_row, microbatch_rows, stochastic_width),
+                );
 
                 for local_time in 0..chunk_length {
                     let time = start + local_time;
-                    if !staged {
-                        let (keep_deter, keep_stoch, keep_action) =
-                            keep_masks_range(batch, time, first_row, microbatch_rows, &self.config);
-                        let (input, values, width) = match &batch.pixels {
-                            Some(pixels) => (
-                                "pixels",
-                                &pixels[time],
-                                crate::vision::levjepa::joint::PIXELS,
-                            ),
-                            None => ("observation", &batch.observations[time], observation_width),
-                        };
-                        self.world_train.set_input(
-                            &format!("{input}_{local_time}"),
-                            row_slice(values, first_row, microbatch_rows, width),
-                        );
-                        self.world_train.set_input(
-                            &format!("previous_action_{local_time}"),
-                            row_slice(
-                                &batch.previous_actions[time],
-                                first_row,
-                                microbatch_rows,
-                                self.config.action_count,
-                            ),
-                        );
-                        self.world_train
-                            .set_input(&format!("keep_deter_{local_time}"), &keep_deter);
-                        self.world_train
-                            .set_input(&format!("keep_stoch_{local_time}"), &keep_stoch);
-                        self.world_train
-                            .set_input(&format!("keep_action_{local_time}"), &keep_action);
-                        self.world_train.set_input(
-                            &format!("posterior_sample_{local_time}"),
-                            row_slice(
-                                &posterior.stoch[time],
-                                first_row,
-                                microbatch_rows,
-                                stochastic_width,
-                            ),
-                        );
-                    }
-                    if self.targets_gpu.is_some() {
-                        assert!(staged);
-                        continue;
-                    }
+                    let (keep_deter, keep_stoch, keep_action) =
+                        keep_masks_range(batch, time, first_row, microbatch_rows, &self.config);
+                    self.world_train.set_input(
+                        &format!("observation_{local_time}"),
+                        row_slice(
+                            &batch.observations[time],
+                            first_row,
+                            microbatch_rows,
+                            observation_width,
+                        ),
+                    );
+                    self.world_train.set_input(
+                        &format!("previous_action_{local_time}"),
+                        row_slice(
+                            &batch.previous_actions[time],
+                            first_row,
+                            microbatch_rows,
+                            self.config.action_count,
+                        ),
+                    );
+                    self.world_train
+                        .set_input(&format!("keep_deter_{local_time}"), &keep_deter);
+                    self.world_train
+                        .set_input(&format!("keep_stoch_{local_time}"), &keep_stoch);
+                    self.world_train
+                        .set_input(&format!("keep_action_{local_time}"), &keep_action);
+                    self.world_train.set_input(
+                        &format!("posterior_sample_{local_time}"),
+                        row_slice(
+                            &posterior.stoch[time],
+                            first_row,
+                            microbatch_rows,
+                            stochastic_width,
+                        ),
+                    );
                     let mut reward_target = vec![0.0; microbatch_rows * self.config.value_bins];
                     for local_row in 0..microbatch_rows {
                         self.bins.encode(
@@ -1901,17 +1490,6 @@ impl DreamerCore {
                         &format!("replay_value_weight_{local_time}"),
                         &replay_value_weight,
                     );
-                    if self.config.expert_world_gradient() {
-                        let target = world_expert_targets(
-                            &behavior.expert_action_target,
-                            &self.config,
-                            time,
-                            first_row,
-                            microbatch_rows,
-                        );
-                        self.world_train
-                            .set_input(&format!("expert_action_target_{local_time}"), &target);
-                    }
                     if self.config.actor_critic_gradient {
                         // Imagination is time-major; its first B*T rows are
                         // the posterior starts, with already-stopped targets.
@@ -1942,101 +1520,6 @@ impl DreamerCore {
                     }
                 }
 
-                if self.config.world_prediction_length > 0 && !staged {
-                    // Prior-rollout images: fresh categorical draws per step and
-                    // per-row weights that drop rows once a reset enters the rollout.
-                    let horizon = self.config.world_prediction_length;
-                    let start = self.config.batch_length - horizon;
-                    let mut keep = vec![1.0f32; microbatch_rows];
-                    for step in 0..horizon {
-                        for (local_row, keep) in keep.iter_mut().enumerate() {
-                            if batch.flags[start + step][first_row + local_row].is_first {
-                                *keep = 0.0;
-                            }
-                        }
-                        let uniforms = (0..microbatch_rows * stochastic_width)
-                            .map(|_| self.rngs.world_rollout.random_range(1e-6..1.0 - 1e-6))
-                            .collect::<Vec<f32>>();
-                        self.world_train
-                            .set_input(&format!("pixel_rollout_uniforms_{step}"), &uniforms);
-                        if self.config.world_pixel_loss.motion_attention() {
-                            self.world_train
-                                .set_input(&format!("pixel_rollout_weight_{step}"), &keep);
-                        }
-                    }
-                }
-
-                if self.config.prior_continuation_scale.is_some()
-                    || self.config.prior_reward_scale.is_some()
-                {
-                    let name = if self.config.prior_reward_scale.is_some() {
-                        "prior_reward"
-                    } else {
-                        "prior_continuation"
-                    };
-                    let uniforms = (0..chunk_length)
-                        .map(|time| {
-                            (
-                                self.world_train
-                                    .input_buffer(&format!("{name}_uniforms_{time}"))
-                                    .unwrap(),
-                                microbatch_rows * stochastic_width,
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    self.uniforms_gpu.fill(&mut self.rngs.open_loop, &uniforms);
-                }
-                if let Some(rollout) = &self.config.open_loop_supervision {
-                    let weights =
-                        batch.open_loop_weights(start, rollout.horizon, first_row, microbatch_rows);
-                    let mut uniforms = Vec::new();
-                    for (step, weight) in weights.iter().enumerate() {
-                        let local_time = step + 1;
-                        let time = start + local_time;
-                        let mut reward_target = vec![0.0; microbatch_rows * self.config.value_bins];
-                        for local_row in 0..microbatch_rows {
-                            self.bins.encode(
-                                batch.rewards[time][first_row + local_row],
-                                &mut reward_target[local_row * self.config.value_bins
-                                    ..(local_row + 1) * self.config.value_bins],
-                            );
-                        }
-                        let continuation_target = batch.flags[time]
-                            [first_row..first_row + microbatch_rows]
-                            .iter()
-                            .map(|flags| {
-                                if flags.is_terminal {
-                                    0.0
-                                } else {
-                                    self.config.continuation_discount()
-                                }
-                            })
-                            .collect::<Vec<_>>();
-                        self.world_train
-                            .set_input(&format!("rollout_weight_{local_time}"), weight);
-                        self.world_train.set_input(
-                            &format!("rollout_reward_target_{local_time}"),
-                            &reward_target,
-                        );
-                        self.world_train.set_input(
-                            &format!("rollout_continuation_target_{local_time}"),
-                            &continuation_target,
-                        );
-                        uniforms.push((
-                            self.world_train
-                                .input_buffer(&format!("rollout_uniforms_{local_time}"))
-                                .unwrap(),
-                            microbatch_rows * stochastic_width,
-                        ));
-                    }
-                    self.uniforms_gpu.fill(&mut self.rngs.open_loop, &uniforms);
-                    metrics
-                        .open_loop_supervision
-                        .get_or_insert_default()
-                        .valid_fraction += weights.iter().flatten().sum::<f32>()
-                        / (rollout.horizon * microbatch_rows) as f32;
-                }
-
                 let pass = chunk * microbatch_count + microbatch;
                 if pass + 1 == pass_count {
                     configure_d3_optimizer(
@@ -2050,65 +1533,20 @@ impl DreamerCore {
                 }
                 #[cfg(test)]
                 meganeura::profiler::record_instant("phase:world_inputs_ready");
-                if staged {
-                    self.world_train.finish_prepared_step();
-                } else {
-                    self.world_train.step();
-                }
+                self.world_train.step();
                 #[cfg(test)]
                 meganeura::profiler::record_instant("phase:world_submitted");
                 self.world_train.wait();
                 #[cfg(test)]
                 meganeura::profiler::record_instant("phase:world_wait_done");
                 metrics.total_loss += read_scalar(&self.world_train, world::LOSS_TOTAL);
-                if self.config.prior_reward_scale.is_some() {
-                    *metrics.prior_reward_loss.get_or_insert(0.0) +=
-                        read_scalar(&self.world_train, world::LOSS_PRIOR_REWARD);
-                    *metrics.prior_reward_valid_fraction.get_or_insert(0.0) +=
-                        read_scalar(&self.world_train, world::PRIOR_REWARD_VALID_FRACTION);
-                }
-                if self.config.prior_continuation_scale.is_some() {
-                    *metrics.prior_continuation_loss.get_or_insert(0.0) +=
-                        read_scalar(&self.world_train, world::LOSS_PRIOR_CONTINUATION);
-                    *metrics.prior_continuation_valid_fraction.get_or_insert(0.0) +=
-                        read_scalar(&self.world_train, world::PRIOR_CONTINUATION_VALID_FRACTION);
-                }
-                if self.config.color_centroid_supervision.is_some() {
-                    let centroid = metrics.color_centroid_supervision.get_or_insert_default();
-                    centroid.loss += read_scalar(&self.world_train, world::LOSS_COLOR_CENTROID);
-                    centroid.valid_fraction +=
-                        read_scalar(&self.world_train, world::COLOR_CENTROID_VALID_FRACTION);
-                }
-                if self.config.open_loop_supervision.is_some() {
-                    let rollout = metrics.open_loop_supervision.as_mut().unwrap();
-                    rollout.total_loss += read_scalar(&self.world_train, world::LOSS_OPEN_LOOP);
-                    rollout.prediction_loss +=
-                        read_scalar(&self.world_train, world::LOSS_OPEN_LOOP_PREDICTION);
-                    rollout.reward_loss +=
-                        read_scalar(&self.world_train, world::LOSS_OPEN_LOOP_REWARD);
-                    rollout.continuation_loss +=
-                        read_scalar(&self.world_train, world::LOSS_OPEN_LOOP_CONTINUATION);
-                }
-                if self.config.expert_world_gradient() {
-                    *metrics.expert_imitation_loss.get_or_insert(0.0) +=
-                        read_scalar(&self.world_train, world::LOSS_EXPERT);
-                }
                 metrics.reconstruction_loss +=
                     read_scalar(&self.world_train, world::LOSS_RECONSTRUCTION);
-                if self.config.world_prediction_length > 0 {
-                    *metrics.prior_rollout_loss.get_or_insert(0.0) +=
-                        read_scalar(&self.world_train, world::LOSS_WORLD_ROLLOUT);
-                }
                 metrics.future_prediction_loss +=
                     read_scalar(&self.world_train, world::LOSS_FUTURE_PREDICTION);
                 if self.config.uses_disagreement() {
                     metrics.exploration_loss +=
                         read_scalar(&self.world_train, world::LOSS_EXPLORATION);
-                }
-                if self.config.video_encoder.is_some() {
-                    metrics.encoder_regularization +=
-                        read_scalar(&self.world_train, world::LOSS_ENCODER_REGULARIZATION);
-                    metrics.encoder_spread += read_scalar(&self.world_train, world::ENCODER_SPREAD);
                 }
                 metrics.raw_kl += read_scalar(&self.world_train, world::RAW_KL);
                 metrics.dynamics_kl += read_scalar(&self.world_train, world::LOSS_DYNAMICS);
@@ -2128,52 +1566,11 @@ impl DreamerCore {
             }
         }
         self.world_train.clear_grad_accumulate();
-        if let Some(targets) = &mut self.targets_gpu {
-            let report = targets.report();
-            self.return_normalizer.restore(report[23], report[24]);
-            behavior.apply_device_report(report);
-        }
         let scale = 1.0 / pass_count as f32;
         metrics.total_loss *= scale;
-        for value in [
-            &mut metrics.prior_continuation_loss,
-            &mut metrics.prior_continuation_valid_fraction,
-            &mut metrics.prior_reward_loss,
-            &mut metrics.prior_reward_valid_fraction,
-            &mut metrics.prior_rollout_loss,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            *value *= scale;
-            assert!(value.is_finite());
-        }
-        if let Some(centroid) = &mut metrics.color_centroid_supervision {
-            centroid.loss *= scale;
-            centroid.valid_fraction *= scale;
-            assert!(centroid.loss.is_finite() && centroid.valid_fraction.is_finite());
-        }
-        if let Some(rollout) = &mut metrics.open_loop_supervision {
-            for value in [
-                &mut rollout.total_loss,
-                &mut rollout.prediction_loss,
-                &mut rollout.reward_loss,
-                &mut rollout.continuation_loss,
-                &mut rollout.valid_fraction,
-            ] {
-                *value *= scale;
-                assert!(value.is_finite());
-            }
-        }
-        if let Some(loss) = &mut metrics.expert_imitation_loss {
-            *loss *= scale;
-            assert!(loss.is_finite());
-        }
         metrics.reconstruction_loss *= scale;
         metrics.future_prediction_loss *= scale;
         metrics.exploration_loss *= scale;
-        metrics.encoder_regularization *= scale;
-        metrics.encoder_spread *= scale;
         metrics.raw_kl *= scale;
         metrics.dynamics_kl *= scale;
         metrics.representation_kl *= scale;
@@ -2204,8 +1601,6 @@ impl DreamerCore {
             metrics.exploration_loss,
             metrics.initial_policy_loss,
             metrics.initial_value_loss,
-            metrics.encoder_regularization,
-            metrics.encoder_spread,
             metrics.raw_kl,
             metrics.dynamics_kl,
             metrics.representation_kl,
@@ -2234,9 +1629,7 @@ impl DreamerCore {
             &mut self.world_transition_live,
             &mut self.world_heads_live,
         ];
-        if let Some(posterior) = &mut self.world_posterior {
-            targets.push(posterior);
-        }
+        targets.push(&mut self.world_posterior);
         if let Some(prefix) = &mut self.replay_prefix {
             targets.push(prefix);
         }
@@ -2275,67 +1668,17 @@ impl DreamerCore {
         meganeura::profiler::record_instant("phase:imagination_inputs_ready");
         self.device_copies.copy(&[
             DeviceCopy {
-                source: (
-                    self.world_posterior.as_ref().unwrap_or(&self.world_train),
-                    ExternalSlot::Output(self.posterior_output(0)),
-                ),
+                source: (&self.world_posterior, ExternalSlot::Output(0)),
                 target: (&self.imagination, "deter"),
                 target_offset_bytes: 0,
             },
             DeviceCopy {
-                source: (
-                    self.world_posterior.as_ref().unwrap_or(&self.world_train),
-                    ExternalSlot::Output(self.posterior_output(1)),
-                ),
+                source: (&self.world_posterior, ExternalSlot::Output(1)),
                 target: (&self.imagination, "stoch"),
                 target_offset_bytes: 0,
             },
         ]);
         self.imagination.step();
-        if self.config.actor_expected_value {
-            let copies = [
-                ("deter", "expected_deter"),
-                ("stoch", "expected_stoch"),
-                ("latent_uniforms_0", "expected_latent_uniforms"),
-            ]
-            .map(|(source, target)| DeviceCopy {
-                source: (&self.imagination, ExternalSlot::Input(source)),
-                target: (&self.behavior_train, target),
-                target_offset_bytes: 0,
-            });
-            self.device_copies.copy(&copies);
-        }
-        if self.config.actor_dynamics_scale.is_some() {
-            let mut names = vec!["deter".to_owned(), "stoch".to_owned()];
-            for time in 0..horizon {
-                names.push(format!("action_uniforms_{time}"));
-                names.push(format!("latent_uniforms_{time}"));
-            }
-            let targets = names
-                .iter()
-                .map(|name| format!("dynamics_{name}"))
-                .collect::<Vec<_>>();
-            let mut copies = names
-                .iter()
-                .zip(&targets)
-                .map(|(name, target)| DeviceCopy {
-                    source: (&self.imagination, ExternalSlot::Input(name)),
-                    target: (&self.behavior_train, target),
-                    target_offset_bytes: 0,
-                })
-                .collect::<Vec<_>>();
-            if self.config.uses_disagreement() {
-                copies.push(DeviceCopy {
-                    source: (
-                        &self.imagination,
-                        ExternalSlot::Output(world::IMAGINATION_BONUS),
-                    ),
-                    target: (&self.behavior_train, "dynamics_bonus"),
-                    target_offset_bytes: 0,
-                });
-            }
-            self.device_copies.copy(&copies);
-        }
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:imagination_submitted");
         self.device_copies.copy(&[
@@ -2367,27 +1710,6 @@ impl DreamerCore {
                 (&self.behavior_slow, 0),
             ])
         });
-        let posterior_bonus = if self.config.uses_disagreement() {
-            self.posterior_output(world::POSTERIOR_BONUS)
-        } else {
-            0
-        };
-        if let Some(targets) = &mut self.targets_gpu {
-            targets.generate(
-                batch,
-                &self.imagination,
-                (
-                    self.world_posterior.as_ref().unwrap_or(&self.world_train),
-                    posterior_bonus,
-                ),
-                &self.behavior_train,
-                decoded_buffers.expect("resident categorical means"),
-            );
-            let regions =
-                targets.handoffs(&self.world_train, &self.behavior_train, &self.imagination);
-            self.device_copies.copy_regions(&regions);
-            return BehaviorTrainingBatch::default();
-        }
         let deter = flatten_time(&posterior.deter);
         let stoch = flatten_time(&posterior.stoch);
         let replay_start_feature = join_features(&deter, &stoch, starts, &self.config);
@@ -2454,9 +1776,7 @@ impl DreamerCore {
             ));
             readbacks.push((
                 self.world_posterior
-                    .as_ref()
-                    .unwrap_or(&self.world_train)
-                    .output_buffer(self.posterior_output(world::POSTERIOR_BONUS))
+                    .output_buffer(world::POSTERIOR_BONUS)
                     .unwrap(),
                 &mut replay_bonus,
             ));
@@ -2600,11 +1920,7 @@ impl DreamerCore {
         let mut replay_weight = vec![0.0; replay_rows];
         let mut replay_value_target = vec![0.0; replay_rows * self.config.value_bins];
         let mut replay_slow_target = vec![0.0; replay_rows * self.config.value_bins];
-        let mut completed_value_rows = 0;
-        let bootstrap_values = self
-            .config
-            .replay_value_bootstrap
-            .values(&values[0], &returns[0]);
+        let bootstrap_values = &returns[0];
         for batch_row in 0..self.config.batch_size {
             let last = (0..self.config.batch_length)
                 .map(|time| f32::from(batch.flags[time][batch_row].is_last))
@@ -2647,10 +1963,8 @@ impl DreamerCore {
                             ..(start + 1) * self.config.feature_dim()],
                     );
                 replay_weight[row] = 1.0 - last[time];
-                let completed = batch.completed_value_target(&self.config, time, batch_row);
-                completed_value_rows += usize::from(completed.is_some());
                 self.bins.encode(
-                    completed.unwrap_or(replay_return[time]),
+                    replay_return[time],
                     &mut replay_value_target
                         [row * self.config.value_bins..(row + 1) * self.config.value_bins],
                 );
@@ -2662,15 +1976,7 @@ impl DreamerCore {
             }
         }
 
-        let (replay_actor_target, replay_actor_completed_rows, replay_actor_positive_rows) =
-            batch.replay_actor_targets(&self.config, &values[0], return_scale);
         BehaviorTrainingBatch {
-            replay_actor_target,
-            replay_actor_completed_rows,
-            replay_actor_positive_rows,
-            completed_value_rows,
-            expert_action_target: Vec::new(),
-            expert_labeled_rows: 0,
             action_target,
             imagined_weight,
             imagined_value_target,
@@ -2708,87 +2014,24 @@ impl DreamerCore {
         }
     }
 
-    #[cfg(test)]
-    fn materialize_targets(&mut self, batch: &mut BehaviorTrainingBatch) {
-        if self.targets_gpu.is_none() {
-            return;
-        }
-        // Diagnostic boundary only, outside the complete-update timer.
-        let mut readbacks = Vec::new();
-        for (name, values) in [
-            ("action_target", &mut batch.action_target),
-            ("imagined_weight", &mut batch.imagined_weight),
-            ("imagined_value_target", &mut batch.imagined_value_target),
-            ("imagined_slow_target", &mut batch.imagined_slow_target),
-            ("replay_feature", &mut batch.replay_feature),
-            ("replay_weight", &mut batch.replay_weight),
-            ("replay_value_target", &mut batch.replay_value_target),
-            ("replay_slow_target", &mut batch.replay_slow_target),
-        ] {
-            let elements = self
-                .behavior_train
-                .slot_size(ExternalSlot::Input(name))
-                .unwrap()
-                / 4;
-            values.resize(elements, 0.0);
-            readbacks.push((
-                self.behavior_train.input_buffer(name).unwrap(),
-                values.as_mut_slice(),
-            ));
-        }
-        self.readback.read_regions(&mut readbacks);
-    }
-
     fn train_behavior(&mut self, batch: &BehaviorTrainingBatch) -> BehaviorMetrics {
-        if self.config.actor_expected_value {
-            assert!(batch.return_scale.is_finite() && batch.return_scale >= 1.0);
-            self.behavior_train
-                .set_input("expected_return_scale", &[batch.return_scale]);
-        }
-        if self.config.actor_dynamics_scale.is_some() {
-            assert!(batch.return_scale.is_finite() && batch.return_scale >= 1.0);
-            self.behavior_train
-                .set_input("dynamics_return_scale", &[batch.return_scale]);
-        }
         let actor_update_scale = self.config.actor_update_scale(self.learner_step);
-        let expert_scale = self.config.expert_imitation.as_ref().and_then(|expert| {
-            expert
-                .decay
-                .as_ref()
-                .map(|_| expert.scale_at_update(self.learner_step + 1))
-        });
-        if let Some(scale) = expert_scale {
-            self.behavior_train
-                .set_input("expert_imitation_scale", &[scale]);
-        }
-        if self.config.expert_imitation.is_some() {
-            self.behavior_train
-                .set_input("expert_action_target", &batch.expert_action_target);
-        }
-        if self.config.replay_actor_scale.is_some() {
-            self.behavior_train
-                .set_input("replay_actor_target", &batch.replay_actor_target);
-        }
-        if self.targets_gpu.is_none() {
-            if !self.config.actor_expected_value {
-                self.behavior_train
-                    .set_input("action_target", &batch.action_target);
-            }
-            self.behavior_train
-                .set_input("imagined_weight", &batch.imagined_weight);
-            self.behavior_train
-                .set_input("imagined_value_target", &batch.imagined_value_target);
-            self.behavior_train
-                .set_input("imagined_slow_target", &batch.imagined_slow_target);
-            self.behavior_train
-                .set_input("replay_feature", &batch.replay_feature);
-            self.behavior_train
-                .set_input("replay_weight", &batch.replay_weight);
-            self.behavior_train
-                .set_input("replay_value_target", &batch.replay_value_target);
-            self.behavior_train
-                .set_input("replay_slow_target", &batch.replay_slow_target);
-        }
+        self.behavior_train
+            .set_input("action_target", &batch.action_target);
+        self.behavior_train
+            .set_input("imagined_weight", &batch.imagined_weight);
+        self.behavior_train
+            .set_input("imagined_value_target", &batch.imagined_value_target);
+        self.behavior_train
+            .set_input("imagined_slow_target", &batch.imagined_slow_target);
+        self.behavior_train
+            .set_input("replay_feature", &batch.replay_feature);
+        self.behavior_train
+            .set_input("replay_weight", &batch.replay_weight);
+        self.behavior_train
+            .set_input("replay_value_target", &batch.replay_value_target);
+        self.behavior_train
+            .set_input("replay_slow_target", &batch.replay_slow_target);
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:behavior_inputs_ready");
         // Freeze actor parameters, not their gradients. Letting LaProp track
@@ -2807,58 +2050,9 @@ impl DreamerCore {
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:behavior_submitted");
         self.behavior_train.wait();
-        if let Some(targets) = &mut self.targets_gpu {
-            targets.finish_consumers();
-        }
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:behavior_wait_done");
-        let expert_imitation = self.config.expert_imitation.as_ref().map(|_| {
-            let loss = read_scalar(&self.behavior_train, behavior::LOSS_EXPERT);
-            let weight_sum = batch.expert_action_target.iter().sum::<f32>();
-            assert!(loss.is_finite() && weight_sum.is_finite());
-            ExpertImitationMetrics {
-                loss,
-                weight_sum,
-                labeled_rows: batch.expert_labeled_rows,
-                scale: expert_scale,
-            }
-        });
         let metrics = BehaviorMetrics {
-            expert_imitation,
-            completed_value_rows: self
-                .config
-                .replay_value_completed
-                .then_some(batch.completed_value_rows),
-            expected_value_actor_loss: self.config.actor_expected_value.then(|| {
-                let loss = read_scalar(
-                    &self.behavior_train,
-                    behavior::expected_value_actor_output(&self.config),
-                );
-                assert!(loss.is_finite(), "nonfinite expected-value actor loss");
-                loss
-            }),
-            dynamics_actor_loss: self.config.actor_dynamics_scale.map(|_| {
-                let loss = read_scalar(
-                    &self.behavior_train,
-                    behavior::dynamics_actor_output(&self.config),
-                );
-                assert!(loss.is_finite(), "nonfinite dynamics actor loss");
-                loss
-            }),
-            replay_actor: self.config.replay_actor_scale.map(|_| {
-                let loss = read_scalar(
-                    &self.behavior_train,
-                    behavior::replay_actor_output(&self.config),
-                );
-                let weight_sum = batch.replay_actor_target.iter().sum::<f32>();
-                assert!(loss.is_finite() && weight_sum.is_finite());
-                ReplayActorMetrics {
-                    loss,
-                    completed_rows: batch.replay_actor_completed_rows,
-                    positive_rows: batch.replay_actor_positive_rows,
-                    weight_sum,
-                }
-            }),
             total_loss: read_scalar(&self.behavior_train, behavior::LOSS_TOTAL),
             policy_loss: read_scalar(&self.behavior_train, behavior::LOSS_POLICY),
             actor_update_scale,
@@ -3053,76 +2247,6 @@ fn read_checkpoint_metadata(checkpoint: &Path) -> io::Result<CheckpointMetadata>
 }
 
 fn validate_checkpoint_metadata(metadata: &CheckpointMetadata) -> io::Result<()> {
-    if metadata.config.world_survival_scale.is_some() {
-        return Err(std::io::Error::other(
-            "cumulative survival is standalone world only",
-        ));
-    }
-    if metadata.config.rgb_event_heads {
-        return Err(std::io::Error::other(
-            "RGB event heads are standalone world only",
-        ));
-    }
-    if metadata.config.rgb_wide_motion {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "wide motion is standalone world only",
-        ));
-    }
-    if metadata.config.rgb_late_action {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "late action is standalone world only",
-        ));
-    }
-    if metadata.config.world_action_features.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "action features are standalone world only",
-        ));
-    }
-    if metadata.config.world_mean_latents {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "mean latent state is standalone world only",
-        ));
-    }
-    if metadata.config.rgb_color_attention.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "color attention is standalone world only",
-        ));
-    }
-    if metadata.config.rgb_spatial_fusion {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "spatial fusion is standalone world only",
-        ));
-    }
-    if metadata.config.rgb_history_palette.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "history palette is standalone world only",
-        ));
-    }
-    if metadata.config.world_image_feedback {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "image feedback is standalone world only",
-        ));
-    }
-    if metadata.config.rgb_spatial_decoder && metadata.config.rgb_context_lag.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "autoregressive spatial history is standalone world only",
-        ));
-    }
-    if metadata.config.world_gaussian {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Gaussian state is standalone world only",
-        ));
-    }
     if metadata.collection_streams == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -3272,40 +2396,9 @@ fn row_slice(values: &[f32], first_row: usize, row_count: usize, row_width: usiz
     &values[start..end]
 }
 
-fn world_expert_targets(
-    targets: &[f32],
-    config: &DreamerConfig,
-    time: usize,
-    first_row: usize,
-    row_count: usize,
-) -> Vec<f32> {
-    assert!(time < config.batch_length && first_row + row_count <= config.batch_size);
-    assert_eq!(
-        targets.len(),
-        config.batch_size * (config.batch_length - 1) * config.action_count
-    );
-    if time + 1 == config.batch_length {
-        return vec![0.0; row_count * config.action_count];
-    }
-    // World losses average T states; the same behavior targets average T-1.
-    let correction = config.batch_length as f32 / (config.batch_length - 1) as f32;
-    row_slice(
-        targets,
-        time * config.batch_size + first_row,
-        row_count,
-        config.action_count,
-    )
-    .iter()
-    .map(|value| value * correction)
-    .collect()
-}
-
 fn world_training_config(config: &DreamerConfig) -> DreamerConfig {
     let mut world = config.clone();
     world.batch_size = config.world_microbatch_size();
-    if config.training_precision == super::config::TrainingPrecision::Mixed {
-        world.training_precision = super::config::TrainingPrecision::F16;
-    }
     world
 }
 
@@ -3578,171 +2671,6 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "requires separately guarded GPU; standardization identity and exact restore"]
-    fn standardized_core_identity_and_restore() {
-        check_standardized_core(false);
-    }
-
-    #[test]
-    #[ignore = "requires separately guarded GPU; posterior targets and exact restore"]
-    fn standardized_reconstruction_core_identity_and_restore() {
-        check_standardized_core(true);
-    }
-
-    fn check_standardized_core(reconstruction: bool) {
-        use super::super::config::FeatureStandardization;
-        let gpu = Arc::new(crate::init_gpu_context().unwrap());
-        assert_eq!(
-            gpu.device_information().device_name,
-            std::env::var("KINDLE_EXPECT_DEVICE_NAME").unwrap()
-        );
-        let mut config = DreamerConfig::tiny(3);
-        config.loss_scales.reconstruction = if reconstruction { 0.25 } else { 0.0 };
-        config.loss_scales.future_prediction = 0.25;
-        config.actor_critic_gradient = true;
-        if reconstruction {
-            config.loss_scales = super::super::config::LossScales {
-                reconstruction: 0.25,
-                future_prediction: 0.0,
-                reward: 0.0,
-                continuation: 0.0,
-                dynamics: 0.0,
-                representation: 0.0,
-                policy: 0.0,
-                value: 0.0,
-                replay_value: 0.0,
-            };
-        }
-        let mut plain = DreamerCore::with_gpu(config.clone(), Arc::clone(&gpu));
-        let memory = plain.gpu_memory_budget();
-        assert!(memory.budget_bytes.saturating_sub(memory.usage_bytes) >= 2 << 30);
-        let statistics = Some(FeatureStandardization {
-            mean: vec![0.0; Observation::LEN],
-            scale: vec![1.0; Observation::LEN],
-        });
-        if reconstruction {
-            config.reconstruction_target_standardization = statistics;
-        } else {
-            config.future_target_standardization = statistics;
-        }
-        let mut identity = DreamerCore::with_gpu(config.clone(), Arc::clone(&gpu));
-        for core in [&mut plain, &mut identity] {
-            core.begin_episode(Observation::from_vec(vec![0.2; Observation::LEN]));
-            for step in 0..16 {
-                core.observe_recorded(
-                    step % 3,
-                    Observation::from_vec(vec![0.1 * step as f32; Observation::LEN]),
-                    Reward {
-                        extrinsic: (step % 3) as f32,
-                        intrinsic: 0.0,
-                    },
-                    FrameFlags {
-                        is_last: step == 15,
-                        ..FrameFlags::default()
-                    },
-                );
-            }
-        }
-        let names = plain
-            .world_train
-            .param_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
-        assert_eq!(
-            plain.world_train.read_params(&names),
-            identity.world_train.read_params(&names)
-        );
-        for _ in 0..3 {
-            let a = plain.learn().unwrap();
-            let b = identity.learn().unwrap();
-            assert!(a.world.reconstruction_loss > 0.0 || !reconstruction);
-            if reconstruction {
-                assert!((a.world.total_loss - 0.25 * a.world.reconstruction_loss).abs() < 1e-5);
-                for name in [
-                    "world.representation.encoder.patch0.weight",
-                    "world.representation.posterior.obslogit.weight",
-                ] {
-                    if let Some(size) = plain.world_train.param_size(name) {
-                        let mut gradient = vec![0.0; size];
-                        plain.world_train.read_param_grad(name, &mut gradient);
-                        assert!(gradient.iter().all(|x| x.is_finite()));
-                        assert!(
-                            gradient.iter().any(|x| x.abs() > 1e-7),
-                            "missing posterior reconstruction gradient: {name}"
-                        );
-                    } else {
-                        panic!("missing reconstruction-path parameter: {name}");
-                    }
-                }
-            }
-            assert!((a.world.total_loss - b.world.total_loss).abs() < 1e-5);
-            assert_eq!(
-                plain.world_train.read_params(&names),
-                identity.world_train.read_params(&names)
-            );
-        }
-        drop(plain);
-        drop(identity);
-        let statistics = Some(FeatureStandardization {
-            mean: vec![2.0; Observation::LEN],
-            scale: vec![0.1; Observation::LEN],
-        });
-        if reconstruction {
-            config.reconstruction_target_standardization = statistics;
-        } else {
-            config.future_target_standardization = statistics;
-        }
-        let mut core = DreamerCore::with_gpu(config, Arc::clone(&gpu));
-        core.begin_episode(Observation::from_vec(vec![2.0; Observation::LEN]));
-        for step in 0..16 {
-            core.observe_recorded(
-                step % 3,
-                Observation::from_vec(vec![2.0 + 0.01 * step as f32; Observation::LEN]),
-                Reward::default(),
-                FrameFlags {
-                    is_last: step == 15,
-                    ..FrameFlags::default()
-                },
-            );
-        }
-        for _ in 0..3 {
-            assert!(core.learn().unwrap().world.total_loss.is_finite());
-        }
-        let checkpoint =
-            std::path::PathBuf::from(std::env::var("KINDLE_STANDARDIZATION_CHECKPOINT").unwrap());
-        assert!(!checkpoint.exists());
-        core.save_checkpoint(&checkpoint).unwrap();
-        let metadata = read_checkpoint_metadata(&checkpoint).unwrap();
-        let mut restored =
-            DreamerCore::restore_with_gpu(&checkpoint, Arc::clone(&gpu), metadata).unwrap();
-        assert_eq!(restored.config, core.config);
-        for (a, b) in [
-            (&core.world_train, &restored.world_train),
-            (&core.behavior_train, &restored.behavior_train),
-            (&core.behavior_slow, &restored.behavior_slow),
-        ] {
-            let names = a.param_names();
-            assert_eq!(a.read_params(&names), b.read_params(&names));
-        }
-        restored.begin_episode(Observation::from_vec(vec![2.0; Observation::LEN]));
-        let first = restored.prior_diagnostic_rollout(&[0, 1, 2]);
-        assert_eq!(first, restored.prior_diagnostic_rollout(&[0, 1, 2]));
-        assert_eq!(restored.learner_step, 3);
-        restored
-            .save_checkpoint(checkpoint.with_extension("after-forecast"))
-            .unwrap();
-        assert!(
-            restored.gpu_memory_budget().budget_bytes - restored.gpu_memory_budget().usage_bytes
-                >= 2 << 30
-        );
-        eprintln!(
-            "identity3updates exact; standardized3updates finite; exact restore/frozen forecasts pass"
-        );
-    }
-
     fn valid_checkpoint_metadata() -> CheckpointMetadata {
         CheckpointMetadata {
             format: CHECKPOINT_FORMAT,
@@ -3767,24 +2695,6 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_rejects_standalone_wide_motion_before_loading_tensors() {
-        let mut metadata = valid_checkpoint_metadata();
-        metadata.config.rgb_wide_motion = true;
-        let error = validate_checkpoint_metadata(&metadata).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("wide motion"));
-    }
-
-    #[test]
-    fn checkpoint_rejects_standalone_action_features_before_loading_tensors() {
-        let mut metadata = valid_checkpoint_metadata();
-        metadata.config.world_action_features = Some(vec![vec![0.; 3]; 3]);
-        let error = validate_checkpoint_metadata(&metadata).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("action features"));
-    }
-
-    #[test]
     fn checkpoint_backend_revisions_are_provenance_not_architecture() {
         validate_checkpoint_metadata(&valid_checkpoint_metadata()).unwrap();
 
@@ -3795,39 +2705,6 @@ mod tests {
         let mut wrong_blade = valid_checkpoint_metadata();
         wrong_blade.blade_revision = "wrong-revision".to_owned();
         validate_checkpoint_metadata(&wrong_blade).unwrap();
-    }
-
-    #[test]
-    fn cropped_checkpoints_require_a_distinct_input_architecture_tag() {
-        let mut metadata = valid_checkpoint_metadata();
-        metadata.perception = None;
-        metadata.config.observation_kind = super::super::ObservationKind::Rgb64;
-        metadata.observation_grid = 64;
-        metadata.observation_channels = 3;
-        metadata.config.observation_crop = Some(crate::vision::preprocess_gpu::FrameCrop {
-            x: 0,
-            y: 32,
-            width: 160,
-            height: 168,
-        });
-        assert!(
-            validate_checkpoint_metadata(&metadata)
-                .unwrap_err()
-                .to_string()
-                .contains("architecture")
-        );
-        metadata.architecture = checkpoint_architecture(&metadata.config).to_owned();
-        assert_ne!(metadata.architecture, CHECKPOINT_ARCHITECTURE);
-        validate_checkpoint_metadata(&metadata).unwrap();
-        metadata.config.observation_crop = None;
-        assert!(
-            validate_checkpoint_metadata(&metadata)
-                .unwrap_err()
-                .to_string()
-                .contains("architecture")
-        );
-        metadata.architecture = checkpoint_architecture(&metadata.config).to_owned();
-        validate_checkpoint_metadata(&metadata).unwrap();
     }
 
     #[test]
@@ -4100,43 +2977,6 @@ mod tests {
     }
 
     #[test]
-    fn open_loop_randomness_does_not_consume_existing_streams() {
-        let mut baseline = DreamerRngs::new(42);
-        let mut changed = DreamerRngs::new(42);
-        for _ in 0..1024 {
-            let _ = changed.open_loop.random::<u64>();
-        }
-        for _ in 0..16 {
-            assert_eq!(
-                baseline.policy.random::<u64>(),
-                changed.policy.random::<u64>()
-            );
-            assert_eq!(
-                baseline.live_posterior.random::<u64>(),
-                changed.live_posterior.random::<u64>()
-            );
-            assert_eq!(
-                baseline.replay.random::<u64>(),
-                changed.replay.random::<u64>()
-            );
-            assert_eq!(
-                baseline.train_posterior.random::<u64>(),
-                changed.train_posterior.random::<u64>()
-            );
-            assert_eq!(
-                baseline.imagination.random::<u64>(),
-                changed.imagination.random::<u64>()
-            );
-        }
-        assert!(
-            serde_json::to_value(WorldMetrics::default())
-                .unwrap()
-                .get("open_loop_supervision")
-                .is_none()
-        );
-    }
-
-    #[test]
     fn replay_prefix_randomness_and_timing_leave_defaults_unchanged() {
         let mut baseline = DreamerRngs::new(42);
         let mut changed = DreamerRngs::new(42);
@@ -4163,10 +3003,6 @@ mod tests {
             assert_eq!(
                 baseline.imagination.random::<u64>(),
                 changed.imagination.random::<u64>()
-            );
-            assert_eq!(
-                baseline.open_loop.random::<u64>(),
-                changed.open_loop.random::<u64>()
             );
         }
         assert!(
@@ -4220,53 +3056,10 @@ mod tests {
     }
 
     #[test]
-    fn mixed_precision_changes_only_the_world_training_policy() {
-        let mut config = DreamerConfig::tiny(3);
-        config.training_precision = super::super::config::TrainingPrecision::Mixed;
-        let world = world_training_config(&config);
-        assert_eq!(
-            world.training_precision,
-            super::super::config::TrainingPrecision::F16
-        );
-        let mut expected = config.clone();
-        expected.training_precision = world.training_precision;
-        assert_eq!(world, expected);
-        assert_eq!(
-            config.training_precision,
-            super::super::config::TrainingPrecision::Mixed
-        );
-    }
-
-    #[test]
     fn row_slice_selects_complete_contiguous_rows() {
         let values = (0..15).map(|value| value as f32).collect::<Vec<_>>();
         assert_eq!(row_slice(&values, 1, 3, 3), &values[3..12]);
         assert!(row_slice(&values, 5, 0, 3).is_empty());
-    }
-
-    #[test]
-    fn world_expert_targets_preserve_rows_masks_and_t_minus_one_normalization() {
-        let mut config = DreamerConfig::tiny(3);
-        config.batch_size = 2;
-        config.batch_length = 4;
-        let targets = vec![
-            0., 0., 2., 0., 0., 0., 0., 0., 0., 0., 1., 0., 0.05, 0., 0., 0., 0., 0.,
-        ];
-        let mut full = Vec::new();
-        for time in 0..4 {
-            let a = world_expert_targets(&targets, &config, time, 0, 2);
-            let mut split = world_expert_targets(&targets, &config, time, 0, 1);
-            split.extend(world_expert_targets(&targets, &config, time, 1, 1));
-            assert_eq!(a, split);
-            full.extend(a);
-        }
-        for (actual, expected) in full[..18].iter().zip(&targets) {
-            assert_eq!(*actual, expected * (4.0 / 3.0));
-        }
-        assert_eq!(&full[18..], &[0.0; 6]);
-        let behavior_mean = targets.iter().sum::<f32>() / 6.0;
-        let world_mean = full.iter().sum::<f32>() / 8.0;
-        assert!((behavior_mean - world_mean).abs() < 1e-7);
     }
 
     #[test]

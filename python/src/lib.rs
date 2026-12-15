@@ -1,10 +1,7 @@
 //! Python bindings for the pixel-first Dreamer baseline.
 
-mod denoising;
 mod features;
-mod probes;
 mod vector;
-mod world;
 
 use std::path::Path;
 
@@ -697,10 +694,6 @@ fn _native(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<features::PyFeatureVectorAgent>()?;
     module.add_class::<features::PyFeatureCore>()?;
     module.add_class::<PyLeVJepaPerception>()?;
-    module.add_class::<probes::PyRegressionProbe>()?;
-    module.add_class::<probes::PyReconstructionEncoder>()?;
-    module.add_class::<world::PyWorldModelLearner>()?;
-    module.add_class::<denoising::PyDenoisingWorldLearner>()?;
     module.add_function(wrap_pyfunction!(default_config, module)?)?;
     module.add("LEVJEPA_MODEL_ID", kindle::vision::levjepa::MODEL_ID)?;
     module.add(

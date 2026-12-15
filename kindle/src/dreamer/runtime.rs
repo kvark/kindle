@@ -7,7 +7,7 @@ use meganeura::graph::Op;
 use meganeura::{Graph, Mode, Session, SessionConfig};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-use super::config::{DreamerConfig, TrainingPrecision};
+use super::config::DreamerConfig;
 
 pub(crate) fn build_session(
     graph: &Graph,
@@ -21,8 +21,6 @@ pub(crate) fn build_session(
         mode,
         skip_full_optimize,
         meganeura::CoopPolicy::Auto,
-        TrainingPrecision::Auto,
-        Vec::new(),
     )
 }
 
@@ -31,44 +29,12 @@ pub(crate) fn build_training_session(
     gpu: &Arc<blade_graphics::Context>,
     config: &DreamerConfig,
 ) -> Session {
-    build_prepared_training_session(graph, gpu, config, Vec::new())
-}
-
-pub(crate) fn build_prepared_training_session(
-    graph: &Graph,
-    gpu: &Arc<blade_graphics::Context>,
-    config: &DreamerConfig,
-    prepare_outputs: Vec<usize>,
-) -> Session {
     build_session_with_policy(
         graph,
         gpu,
         Mode::Training,
         config.skip_full_optimize,
         config.training_precision.coop_policy(),
-        config.training_precision,
-        prepare_outputs,
-    )
-}
-
-pub(crate) fn build_learner_inference_session(
-    graph: &Graph,
-    gpu: &Arc<blade_graphics::Context>,
-    config: &DreamerConfig,
-) -> Session {
-    let bf16 = config.training_precision.uses_bf16();
-    build_session_with_policy(
-        graph,
-        gpu,
-        Mode::Inference,
-        false,
-        if bf16 {
-            meganeura::CoopPolicy::NativeF32
-        } else {
-            meganeura::CoopPolicy::Auto
-        },
-        config.training_precision,
-        Vec::new(),
     )
 }
 
@@ -78,36 +44,13 @@ fn build_session_with_policy(
     mode: Mode,
     skip_full_optimize: bool,
     coop: meganeura::CoopPolicy,
-    precision: TrainingPrecision,
-    prepare_outputs: Vec<usize>,
 ) -> Session {
-    let bf16 = precision.uses_bf16();
-    let converted;
-    let graph = if bf16 {
-        assert!(
-            gpu.capabilities().shader_bfloat16
-                && gpu
-                    .capabilities()
-                    .cooperative_matrix
-                    .bf16_f32_shapes
-                    .contains(&[16, 16, 16]),
-            "BF16 training needs native 16x16x16 BF16/F32 products"
-        );
-        converted = graph
-            .deep_clone()
-            .into_bf16_matmuls()
-            .into_bf16_convolutions();
-        &converted
-    } else {
-        graph
-    };
     meganeura::build(
         graph,
         SessionConfig {
             mode,
             gpu: Some(Arc::clone(gpu)),
             options: meganeura::CompileOptions {
-                bf16_matrix_gradients: bf16,
                 conv_weight_splits: (mode == Mode::Training).then_some(
                     meganeura::compile::ConvWeightSplits {
                         workgroup_threshold: 256,
@@ -120,7 +63,6 @@ fn build_session_with_policy(
             skip_full_optimize: mode == Mode::Training && skip_full_optimize,
             runtime: meganeura::SessionOptions {
                 coop,
-                prepare_outputs,
                 gpu_timing: meganeura::GpuOptions::from_env().timing,
                 wgsl_dump_dir: std::env::var("KINDLE_PROFILE_SHADER_DIR").ok(),
                 ..Default::default()

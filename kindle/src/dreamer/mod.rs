@@ -12,36 +12,26 @@ mod categorical_gpu;
 mod checkpoint;
 mod config;
 mod cpu;
-mod denoising;
 mod device_copy;
 mod distributions;
 mod exploration;
-mod gaussian;
 mod intrinsic;
 mod networks;
 mod readback;
 mod replay;
 mod replay_gpu;
 mod runtime;
-mod spatial_history;
-mod targets_gpu;
 mod uniform_gpu;
 mod world;
-mod world_learner;
-
-pub use denoising::{DenoisingConfig, DenoisingWorldLearner};
-pub use world_learner::{PixelLoss, WorldModelLearner, WorldPrediction};
 
 pub use agent::{
     ActionMode, BehaviorMetrics, DreamerAgent, DreamerCore, FeatureVectorAgent, LearnReport,
     LearnTiming, ModelProvenance, VectorDreamerAgent, WorldMetrics,
 };
 pub use config::{
-    ColorCentroidSupervision, DreamerConfig, ExpertImitation, ExpertImitationDecay,
-    FeatureStandardization, LatentShape, LossScales, ModelSize, NetworkSize, ObservationKind,
-    OpenLoopSupervision, ReplayValueBootstrap, TrainingPrecision, VideoEncoder,
+    DreamerConfig, LossScales, ModelSize, NetworkSize, ObservationKind, TrainingPrecision,
 };
-pub use replay::{FrameFlags, ReplaySamplingReport, Reward};
+pub use replay::{FrameFlags, Reward};
 
 /// Upstream DreamerV3 revision used as the behavioral contract.
 pub const DREAMERV3_UPSTREAM_REV: &str = "e3f02248693a79dc8b0ebd62c93683888ddaccfe";

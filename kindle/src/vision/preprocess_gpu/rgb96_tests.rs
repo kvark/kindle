@@ -20,7 +20,7 @@ fn gpu_rgb96_resize_matches_scalar_and_clears_inactive_streams() {
     )
     .0;
     session.set_input("observation", &vec![0.125; 2 * elements]);
-    let mut pixels = GpuPreprocessor::rgb(Arc::clone(&gpu), 2, side, None);
+    let mut pixels = GpuPreprocessor::rgb(Arc::clone(&gpu), 2, side);
     let (width, height) = (160, 210);
     for (x, y) in [(0, 0), (158, 0), (0, 206), (158, 206), (79, 103), (31, 180)] {
         let mut rgb = vec![0; width * height * 3];

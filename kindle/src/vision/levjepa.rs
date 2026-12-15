@@ -11,8 +11,6 @@ use std::{path::Path, sync::Arc};
 
 use meganeura::{Graph, Mode, NodeId, Session, SessionConfig, data::safetensors::SafeTensorsModel};
 
-pub(crate) mod joint;
-
 use super::{
     OBSERVATION_CHANNELS, Observation, PROJECTION_SEED, fixed_projection, preprocess,
     preprocess_gpu::{GpuFrame, GpuPreprocessor},
@@ -247,14 +245,6 @@ impl LeVJepaPerception {
 
     pub(crate) fn session(&self) -> &Session {
         &self.session
-    }
-
-    pub(crate) fn session_mut(&mut self) -> &mut Session {
-        &mut self.session
-    }
-
-    pub(crate) fn chunk_positions(&self) -> &[usize] {
-        &self.frames
     }
 
     /// Submit perception without a feature readback. The next consumer runs on

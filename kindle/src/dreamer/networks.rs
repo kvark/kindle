@@ -8,7 +8,6 @@ use crate::vision::{OBSERVATION_CHANNELS, OBSERVATION_GRID};
 const DREAMER_NORM_EPSILON: f32 = 1e-4;
 
 mod rgb;
-pub(crate) use rgb::{ConvNorm, Convolution};
 
 pub(crate) fn concat_columns(
     graph: &mut Graph,
@@ -204,12 +203,6 @@ struct LinearNorm {
 }
 
 impl LinearNorm {
-    fn freeze(&mut self, graph: &mut Graph) {
-        self.linear.weight = graph.stop_gradient(self.linear.weight);
-        self.linear.bias = self.linear.bias.map(|bias| graph.stop_gradient(bias));
-        self.norm.weight = graph.stop_gradient(self.norm.weight);
-    }
-
     fn new(graph: &mut Graph, name: &str, input: usize, output: usize) -> Self {
         Self {
             linear: nn::Linear::new(graph, name, input, output),
@@ -258,11 +251,6 @@ struct BlockLinear {
 }
 
 impl BlockLinear {
-    fn freeze(&mut self, graph: &mut Graph) {
-        self.weight = graph.stop_gradient(self.weight);
-        self.bias = graph.stop_gradient(self.bias);
-    }
-
     fn new(
         graph: &mut Graph,
         name: &str,
@@ -355,17 +343,6 @@ pub(crate) struct RssmCore {
 }
 
 impl RssmCore {
-    pub(crate) fn new_frozen(graph: &mut Graph, config: &DreamerConfig) -> Self {
-        let mut core = Self::new(graph, config);
-        core.deter_input.freeze(graph);
-        core.stoch_input.freeze(graph);
-        core.action_input.freeze(graph);
-        core.hidden.freeze(graph);
-        core.hidden_norm.weight = graph.stop_gradient(core.hidden_norm.weight);
-        core.gru.freeze(graph);
-        core
-    }
-
     pub(crate) fn new(graph: &mut Graph, config: &DreamerConfig) -> Self {
         let size = config.network();
         let block_deter = size.deter / size.blocks;
@@ -467,15 +444,6 @@ pub(crate) struct Prior {
 }
 
 impl Prior {
-    pub(crate) fn new_frozen(graph: &mut Graph, config: &DreamerConfig) -> Self {
-        let mut prior = Self::new(graph, config);
-        prior.layer0.freeze(graph);
-        prior.layer1.freeze(graph);
-        prior.output.weight = graph.stop_gradient(prior.output.weight);
-        prior.output.bias = prior.output.bias.map(|bias| graph.stop_gradient(bias));
-        prior
-    }
-
     pub(crate) fn new(graph: &mut Graph, config: &DreamerConfig) -> Self {
         let size = config.network();
         Self {
@@ -512,9 +480,7 @@ impl ObservationEncoder {
             ObservationKind::Rgb64
             | ObservationKind::Rgb48
             | ObservationKind::Rgb32
-            | ObservationKind::Rgb96
-            | ObservationKind::Rgb128
-            | ObservationKind::Rgb160 => Self::Rgb(rgb::Encoder::new(graph, config)),
+            | ObservationKind::Rgb96 => Self::Rgb(rgb::Encoder::new(graph, config)),
         }
     }
 
@@ -579,16 +545,11 @@ pub(crate) struct Posterior {
 impl Posterior {
     pub(crate) fn new(graph: &mut Graph, config: &DreamerConfig, encoded_dim: usize) -> Self {
         let size = config.network();
-        let deter = if config.rgb_latent_only {
-            0
-        } else {
-            size.deter
-        };
         Self {
             hidden: LinearNorm::new(
                 graph,
                 "world.representation.posterior.obs0",
-                deter + encoded_dim,
+                size.deter + encoded_dim,
                 size.hidden,
             ),
             output: nn::Linear::new(
@@ -598,7 +559,7 @@ impl Posterior {
                 size.stoch * config.latent_parameter_classes(),
             ),
             encoded_dim,
-            deter,
+            deter: size.deter,
             stoch: size.stoch,
             classes: config.latent_parameter_classes(),
         }
@@ -611,11 +572,7 @@ impl Posterior {
         encoded: NodeId,
         batch: usize,
     ) -> NodeId {
-        let value = if self.deter == 0 {
-            encoded
-        } else {
-            concat_columns(graph, deter, encoded, batch, self.deter, self.encoded_dim)
-        };
+        let value = concat_columns(graph, deter, encoded, batch, self.deter, self.encoded_dim);
         let value = self.hidden.forward(graph, value);
         let logits = self.output.forward(graph, value);
         graph.reshape(logits, &[batch * self.stoch, self.classes])
@@ -910,54 +867,6 @@ pub(crate) enum ObservationDecoder {
 }
 
 impl ObservationDecoder {
-    pub(crate) fn logits_with_history(
-        &self,
-        graph: &mut Graph,
-        input: NodeId,
-        history: NodeId,
-        batch: usize,
-    ) -> NodeId {
-        self.logits_with_action_history(graph, input, history, None, batch)
-    }
-
-    pub(crate) fn logits_with_action_history(
-        &self,
-        graph: &mut Graph,
-        input: NodeId,
-        history: NodeId,
-        action: Option<NodeId>,
-        batch: usize,
-    ) -> NodeId {
-        let Self::Rgb(decoder) = self else {
-            panic!("spatial history requires RGB")
-        };
-        decoder.forward_logits_with_action_history(graph, input, Some(history), action, batch)
-    }
-
-    pub(crate) fn forward_with_history(
-        &self,
-        graph: &mut Graph,
-        input: NodeId,
-        history: NodeId,
-        batch: usize,
-    ) -> NodeId {
-        let logits = self.logits_with_history(graph, input, history, batch);
-        centered_pixels(graph, logits)
-    }
-    pub(crate) fn cross_entropy(
-        &self,
-        graph: &mut Graph,
-        input: NodeId,
-        target: NodeId,
-        batch: usize,
-    ) -> NodeId {
-        let Self::Rgb(decoder) = self else {
-            panic!("pixel cross-entropy requires RGB decoder")
-        };
-        let logits = decoder.forward_logits(graph, input, batch);
-        pixel_cross_entropy(graph, logits, target)
-    }
-
     pub(crate) fn new(
         graph: &mut Graph,
         config: &DreamerConfig,
@@ -971,9 +880,7 @@ impl ObservationDecoder {
             ObservationKind::Rgb64
             | ObservationKind::Rgb48
             | ObservationKind::Rgb32
-            | ObservationKind::Rgb96
-            | ObservationKind::Rgb128
-            | ObservationKind::Rgb160 => {
+            | ObservationKind::Rgb96 => {
                 Self::Rgb(rgb::Decoder::new(graph, config, name, input_dim))
             }
         }
@@ -985,133 +892,6 @@ impl ObservationDecoder {
             Self::Rgb(decoder) => decoder.forward(graph, input, batch),
         }
     }
-}
-
-pub(crate) fn centered_pixels(graph: &mut Graph, logits: NodeId) -> NodeId {
-    let shape = graph.node(logits).ty.shape.clone();
-    let probabilities = graph.sigmoid(logits);
-    let probabilities = graph.reshape(probabilities, &[shape.iter().product(), 1]);
-    let offset = graph.scalar(-0.5);
-    let probabilities = graph.bias_add(probabilities, offset);
-    graph.reshape(probabilities, &shape)
-}
-
-/// Nearest-palette snap of centered CHW frames `[batch, 3 * side * side]`.
-/// The forward value is the closest palette colour at every pixel; the
-/// gradient passes straight through to the soft frame.
-pub(crate) fn snap_to_palette(
-    graph: &mut Graph,
-    centered: NodeId,
-    palette: &[[f32; 3]],
-    batch: usize,
-    side: usize,
-) -> NodeId {
-    let area = side * side;
-    let channel_major = graph.reshape(centered, &[batch, 3, area]);
-    let pixel_major = graph.transpose(channel_major);
-    let pixels = graph.reshape(pixel_major, &[batch * area, 3]);
-    let table = graph.constant(
-        palette.iter().flatten().copied().collect(),
-        &[palette.len(), 3],
-    );
-    // argmin_k |p - c_k|^2 == argmax_k (p . c_k - |c_k|^2 / 2)
-    let half_norms = graph.constant(
-        palette
-            .iter()
-            .map(|colour| -0.5 * colour.iter().map(|v| v * v).sum::<f32>())
-            .collect(),
-        &[palette.len()],
-    );
-    let scores = graph.matmul_bt(pixels, table);
-    let scores = graph.bias_add(scores, half_norms);
-    let nearest = graph.argmax_one_hot(scores);
-    let snapped = graph.matmul(nearest, table);
-    let snapped = graph.reshape(snapped, &[batch, area, 3]);
-    let snapped = graph.transpose(snapped);
-    let snapped = graph.reshape(snapped, &[batch, 3 * area]);
-    let correction = graph.sub(snapped, centered);
-    let correction = graph.stop_gradient(correction);
-    graph.add(centered, correction)
-}
-
-/// CPU twin of [`snap_to_palette`] for host-side forecast feedback.
-pub(crate) fn snap_to_palette_cpu(
-    centered: &[f32],
-    palette: &[[f32; 3]],
-    width: usize,
-) -> Vec<f32> {
-    let area = width / 3;
-    let mut snapped = centered.to_vec();
-    for row in snapped.chunks_exact_mut(width) {
-        for pixel in 0..area {
-            let value = [row[pixel], row[area + pixel], row[2 * area + pixel]];
-            let nearest = palette
-                .iter()
-                .map(|colour| {
-                    colour
-                        .iter()
-                        .zip(&value)
-                        .map(|(c, v)| (c - v) * (c - v))
-                        .sum::<f32>()
-                })
-                .enumerate()
-                .fold((0, f32::INFINITY), |best, (index, distance)| {
-                    if distance < best.1 {
-                        (index, distance)
-                    } else {
-                        best
-                    }
-                })
-                .0;
-            for (channel, &component) in palette[nearest].iter().enumerate() {
-                row[channel * area + pixel] = component;
-            }
-        }
-    }
-    snapped
-}
-
-/// Elementwise soft-RGB cross-entropy, evaluated directly from logits.
-pub(crate) fn pixel_cross_entropy(
-    graph: &mut Graph,
-    logits: NodeId,
-    centered_target: NodeId,
-) -> NodeId {
-    let target = graph.stop_gradient(centered_target);
-    let shape = graph.node(target).ty.shape.clone();
-    let target = graph.reshape(target, &[shape.iter().product(), 1]);
-    let offset = graph.scalar(0.5);
-    let target = graph.bias_add(target, offset);
-    let target = graph.reshape(target, &shape);
-    let positive = graph.softplus(logits, 1.0);
-    let product = graph.mul(logits, target);
-    graph.sub(positive, product)
-}
-
-/// Loss-only attention to RGB changes, normalized to mean1 in every image.
-pub(crate) fn pixel_motion_weights(
-    graph: &mut Graph,
-    current: NodeId,
-    previous: NodeId,
-    keep: NodeId,
-) -> NodeId {
-    let shape = graph.node(current).ty.shape.clone();
-    let width = shape[1];
-    let current = graph.stop_gradient(current);
-    let previous = graph.stop_gradient(previous);
-    let difference = graph.sub(current, previous);
-    let difference = graph.abs(difference);
-    let keep = graph.broadcast_inner(keep, width);
-    let difference = graph.mul(difference, keep);
-    let attention = graph.scale(difference, 100.0);
-    let attention = graph.reshape(attention, &[shape.iter().product(), 1]);
-    let one = graph.scalar(1.0);
-    let attention = graph.bias_add(attention, one);
-    let attention = graph.reshape(attention, &shape);
-    let mean = graph.mean_inner(attention);
-    let mean = graph.broadcast_inner(mean, width);
-    let weight = graph.div(attention, mean);
-    graph.stop_gradient(weight)
 }
 
 pub(crate) struct FeatureDecoder {

@@ -204,7 +204,7 @@ fn tiny_disagreement_targets_are_aligned_and_create_advantages() {
     }
     let mut actual = vec![0.0; rows];
     core.posterior_session()
-        .read_output_by_index(core.posterior_output(world::POSTERIOR_BONUS), &mut actual);
+        .read_output_by_index(world::POSTERIOR_BONUS, &mut actual);
     assert!(
         actual
             .iter()

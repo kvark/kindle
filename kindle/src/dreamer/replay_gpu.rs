@@ -89,7 +89,6 @@ pub(super) struct DeviceReplay {
     packer: Option<Packer>,
     deter: usize,
     state: usize,
-    pixels: usize,
 }
 
 impl DeviceReplay {
@@ -109,22 +108,11 @@ impl DeviceReplay {
                 PAGE_FRAMES
             },
             capacity: config.replay_capacity,
-            width: config.replay_observation_words()
-                + config.feature_dim()
-                + if config.video_encoder.is_some() {
-                    crate::vision::levjepa::joint::PIXELS
-                } else {
-                    0
-                },
+            width: config.replay_observation_words() + config.feature_dim(),
             observation: config.replay_observation_words(),
             observation_values: config.observation_dim(),
             deter: config.network().deter,
             state: config.feature_dim(),
-            pixels: if config.video_encoder.is_some() {
-                crate::vision::levjepa::joint::PIXELS
-            } else {
-                0
-            },
         }
     }
 
@@ -140,27 +128,6 @@ impl DeviceReplay {
                 memory: gpu::Memory::Device,
             }));
         }
-    }
-
-    pub fn store_pixels(&mut self, session: &Session, slots: &[(usize, usize)]) {
-        if slots.is_empty() {
-            return;
-        }
-        assert!(self.pixels > 0);
-        self.allocate_through(slots.iter().map(|&(_, slot)| slot).max().unwrap());
-        let copies = slots
-            .iter()
-            .map(|&(stream, slot)| {
-                let mut source = session.input_buffer("patches").unwrap();
-                source.offset += (stream * self.pixels * 4) as u64;
-                (
-                    source,
-                    self.region(slot, self.observation + self.state),
-                    self.pixels * 4,
-                )
-            })
-            .collect::<Vec<_>>();
-        self.copies.copy_regions(&copies);
     }
 
     pub fn store(&mut self, session: &Session, slots: &[(usize, usize)]) {

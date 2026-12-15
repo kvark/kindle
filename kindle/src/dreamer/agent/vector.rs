@@ -2,12 +2,6 @@
 
 use super::super::acting_gpu::ActingGpu;
 use super::*;
-#[cfg(test)]
-mod latent_shape_tests;
-#[cfg(test)]
-mod posterior_average_tests;
-#[cfg(test)]
-mod residual_tests;
 use crate::dreamer::ObservationKind;
 use crate::vision::{
     levjepa::LeVJepaPerception,
@@ -20,20 +14,6 @@ struct LiveStream {
     active: bool,
     needs_reset: bool,
     pending_action: Option<usize>,
-    pending_expert: Option<usize>,
-}
-
-struct ActorPosteriorAverage {
-    samples: usize,
-    rngs: Vec<StdRng>,
-    draws: Vec<f32>,
-}
-
-fn check_actor_posterior_samples(samples: usize) -> Result<(), &'static str> {
-    if !(2..=16).contains(&samples) {
-        return Err("actor posterior samples must be between 2 and 16");
-    }
-    Ok(())
 }
 
 pub(super) struct VectorCore {
@@ -44,10 +24,8 @@ pub(super) struct VectorCore {
     observe: Session,
     policy: Session,
     diagnostics: Option<Session>,
-    posterior_mode: ActionMode,
     action_temperature: Option<f32>,
     action_unimix: Option<f32>,
-    actor_posterior_average: Option<ActorPosteriorAverage>,
 }
 
 fn check_action_temperature(temperature: f32) -> Result<(), &'static str> {
@@ -68,17 +46,7 @@ fn check_capacity(config: &DreamerConfig, streams: usize) -> Result<(), &'static
     }
     let needed = (config.replay_context + config.batch_length - 1)
         .checked_mul(streams)
-        .and_then(|context| {
-            let stride = if config.video_encoder.is_some() {
-                config.batch_length
-            } else {
-                1
-            };
-            config
-                .replay_warmup_sequences()
-                .checked_mul(stride)
-                .and_then(|items| context.checked_add(items))
-        });
+        .and_then(|context| context.checked_add(config.replay_warmup_sequences()));
     if needed.is_none_or(|needed| needed > config.replay_capacity) {
         return Err("replay capacity cannot warm up this many independent streams");
     }
@@ -99,51 +67,6 @@ fn check_action_overrides(
         .any(|&action| action >= action_count)
     {
         return Err("action override is outside the action vocabulary");
-    }
-    Ok(())
-}
-
-fn check_actor_boundaries(
-    config: &DreamerConfig,
-    count: usize,
-    boundaries: &[bool],
-    rewards: impl Iterator<Item = Reward>,
-) -> Result<(), &'static str> {
-    if !config.replay_actor_auxiliary_boundaries {
-        return Err("auxiliary actor boundaries are not enabled");
-    }
-    if boundaries.len() != count {
-        return Err("actor boundaries must have one entry per arrival");
-    }
-    for reward in rewards {
-        if !reward.extrinsic.is_finite()
-            || !reward.intrinsic.is_finite()
-            || reward.extrinsic < 0.0
-            || reward.intrinsic < 0.0
-        {
-            return Err("auxiliary actor boundaries require finite nonnegative rewards");
-        }
-    }
-    Ok(())
-}
-
-fn check_expert_labels(
-    config: &DreamerConfig,
-    streams: usize,
-    labels: &[Option<usize>],
-) -> Result<(), &'static str> {
-    if config.expert_imitation.is_none() {
-        return Err("expert labels require an imitation configuration");
-    }
-    if labels.len() != streams {
-        return Err("expert labels must have one entry per stream");
-    }
-    if labels
-        .iter()
-        .flatten()
-        .any(|&action| action >= config.action_count)
-    {
-        return Err("expert label is outside the action vocabulary");
     }
     Ok(())
 }
@@ -215,7 +138,6 @@ impl VectorCore {
                     active: false,
                     needs_reset: false,
                     pending_action: None,
-                    pending_expert: None,
                 }
             })
             .collect();
@@ -227,22 +149,9 @@ impl VectorCore {
             observe,
             policy,
             diagnostics: None,
-            posterior_mode: ActionMode::Sample,
             action_temperature: None,
             action_unimix: None,
-            actor_posterior_average: None,
         }
-    }
-
-    fn use_greedy_posterior_for_evaluation(&mut self) -> Result<(), &'static str> {
-        if self.actor_posterior_average.is_some() {
-            return Err("actor posterior averaging requires sampled live posteriors");
-        }
-        if self.streams.iter().any(|stream| stream.active) {
-            return Err("posterior mode must be selected before the first observation");
-        }
-        self.posterior_mode = ActionMode::Greedy;
-        Ok(())
     }
 
     fn set_action_temperature_for_evaluation(
@@ -250,9 +159,6 @@ impl VectorCore {
         temperature: f32,
     ) -> Result<(), &'static str> {
         check_action_temperature(temperature)?;
-        if self.actor_posterior_average.is_some() {
-            return Err("actor posterior averaging cannot combine with action temperature");
-        }
         if self.streams.iter().any(|stream| stream.active) {
             return Err("action temperature must be selected before the first observation");
         }
@@ -264,56 +170,10 @@ impl VectorCore {
         if !(0.0..1.0).contains(&unimix) {
             return Err("action unimix must be in [0, 1)");
         }
-        if self.actor_posterior_average.is_some() {
-            return Err("actor posterior averaging cannot combine with action unimix");
-        }
         if self.streams.iter().any(|stream| stream.active) {
             return Err("action unimix must be selected before the first observation");
         }
         self.action_unimix = Some(unimix);
-        Ok(())
-    }
-
-    fn set_actor_posterior_samples_for_evaluation(
-        &mut self,
-        samples: usize,
-    ) -> Result<(), &'static str> {
-        check_actor_posterior_samples(samples)?;
-        if self.streams.iter().any(|stream| stream.active) {
-            return Err("actor posterior samples must be selected before the first observation");
-        }
-        if self.posterior_mode != ActionMode::Sample
-            || self.action_temperature.is_some()
-            || self.action_unimix.is_some()
-        {
-            return Err(
-                "actor posterior averaging requires sampled live posteriors and no action temperature",
-            );
-        }
-        let config = &self.learner.config;
-        let count = self.streams.len();
-        let mut policy = build_session(
-            &behavior::build_actor_posterior_average_graph(config, count, samples),
-            &self.learner.gpu,
-            Mode::Inference,
-            false,
-        );
-        share_matching(
-            &mut self.learner.behavior_train,
-            &mut policy,
-            "behavior.actor.",
-        );
-        self.policy.wait();
-        self.policy = policy;
-        self.actor_posterior_average = Some(ActorPosteriorAverage {
-            samples,
-            rngs: (0..count)
-                .map(|id| {
-                    StdRng::seed_from_u64(config.seed.wrapping_add(id as u64) ^ 0x4d415247494e414c)
-                })
-                .collect(),
-            draws: vec![0.0; count * samples * config.network().stoch * config.network().classes],
-        });
         Ok(())
     }
 
@@ -323,11 +183,6 @@ impl VectorCore {
             assert!(id < seen.len() && !seen[id], "invalid or repeated stream");
             seen[id] = true;
             assert!(reward.extrinsic.is_finite() && reward.intrinsic.is_finite());
-            assert!(
-                !self.learner.config.replay_actor_auxiliary_boundaries
-                    || (reward.extrinsic >= 0.0 && reward.intrinsic >= 0.0),
-                "auxiliary actor boundaries require nonnegative rewards"
-            );
             assert!(!flags.is_terminal || flags.is_last);
             let stream = &self.streams[id];
             if flags.is_first {
@@ -391,12 +246,6 @@ impl VectorCore {
         if arrivals.is_empty() {
             return Vec::new();
         }
-        if self.learner.config.video_encoder.is_some() {
-            self.learner.replay.store_pixels(
-                perception.session(),
-                &arrivals.iter().map(|a| a.0).collect::<Vec<_>>(),
-            );
-        }
         self.copies.copy(&[DeviceCopy {
             source: (perception.session(), ExternalSlot::Output(0)),
             target: (&self.observe, "observation"),
@@ -419,10 +268,7 @@ impl VectorCore {
         for &(id, flags, _) in arrivals {
             active[id] = 1;
             for draw in &mut draws[id * size.stoch..(id + 1) * size.stoch] {
-                *draw = match self.posterior_mode {
-                    ActionMode::Sample => self.streams[id].posterior_rng.random(),
-                    ActionMode::Greedy => 0.0,
-                };
+                *draw = self.streams[id].posterior_rng.random();
             }
             if !flags.is_first {
                 actions[id * config.action_count + self.streams[id].pending_action.unwrap()] = 1.0;
@@ -447,15 +293,13 @@ impl VectorCore {
             &self.policy,
             &active,
             &draws,
-            self.posterior_mode,
+            ActionMode::Sample,
         );
         let frames: Vec<_> = arrivals
             .iter()
             .map(|&(id, flags, reward)| {
                 let stream = &mut self.streams[id];
                 let previous_action = stream.pending_action.take();
-                let expert = std::mem::take(&mut stream.pending_expert);
-                assert!(expert.is_none() || (!flags.is_first && previous_action.is_some()));
                 stream.active = true;
                 stream.needs_reset = flags.is_last;
                 if !flags.is_first {
@@ -464,7 +308,7 @@ impl VectorCore {
                         config.train_ratio / (config.batch_size * config.batch_length) as f32,
                     );
                 }
-                (id, previous_action, reward, flags, expert)
+                (id, previous_action, reward, flags)
             })
             .collect();
         self.learner
@@ -488,42 +332,6 @@ impl VectorCore {
             self.learner.config.action_count,
         )?;
         Ok(self.act_inner(mode, Some(overrides), None))
-    }
-
-    fn act_with_expert_actions(
-        &mut self,
-        mode: ActionMode,
-        actions: &[Option<usize>],
-    ) -> Result<Vec<usize>, &'static str> {
-        if self.learner.config.expert_imitation.is_none() {
-            return Err("expert actions require an imitation configuration");
-        }
-        let selected = self.act_with_overrides(mode, actions)?;
-        for (stream, action) in self.streams.iter_mut().zip(actions) {
-            stream.pending_expert = *action;
-        }
-        Ok(selected)
-    }
-
-    fn act_with_expert_labels(
-        &mut self,
-        mode: ActionMode,
-        labels: &[Option<usize>],
-        overrides: Option<&[Option<usize>]>,
-    ) -> Result<Vec<usize>, &'static str> {
-        check_expert_labels(&self.learner.config, self.streams.len(), labels)?;
-        if let Some(actions) = overrides {
-            check_action_overrides(
-                actions,
-                self.streams.len(),
-                self.learner.config.action_count,
-            )?;
-        }
-        let selected = self.act_inner(mode, overrides, None);
-        for (stream, label) in self.streams.iter_mut().zip(labels) {
-            stream.pending_expert = *label;
-        }
-        Ok(selected)
     }
 
     pub(super) fn act_inner(
@@ -551,21 +359,6 @@ impl VectorCore {
                 stream.pending_action.is_none(),
                 "observe every pending action first"
             );
-        }
-        if let Some(average) = &mut self.actor_posterior_average {
-            let width = average.draws.len() / self.streams.len();
-            for (rng, draws) in average.rngs.iter_mut().zip(average.draws.chunks_mut(width)) {
-                for draw in draws {
-                    *draw = rng.random();
-                }
-            }
-            self.policy.wait();
-            self.policy.set_input("posterior_uniforms", &average.draws);
-            self.copies.copy(&[DeviceCopy {
-                source: (&self.observe, ExternalSlot::Output(1)),
-                target: (&self.policy, "posterior_logits"),
-                target_offset_bytes: 0,
-            }]);
         }
         self.policy.step();
         let draws: Vec<f32> = self
@@ -605,7 +398,6 @@ impl VectorCore {
                 );
                 let action = overrides.and_then(|a| a[id]).unwrap_or(proposed as usize);
                 self.streams[id].pending_action = Some(action);
-                self.streams[id].pending_expert = None;
                 action
             })
             .collect()
@@ -613,17 +405,8 @@ impl VectorCore {
 
     pub(super) fn learn(&mut self) -> Option<LearnReport> {
         assert!(
-            self.actor_posterior_average.is_none(),
-            "actor posterior averaging is evaluation only"
-        );
-        assert!(
             self.action_temperature.is_none() && self.action_unimix.is_none(),
             "action temperature and unimix overrides are evaluation only"
-        );
-        assert_eq!(
-            self.posterior_mode,
-            ActionMode::Sample,
-            "greedy posterior is evaluation only"
         );
         let mut report = self.learner.learn()?;
         self.sync_live(&mut report);
@@ -727,17 +510,8 @@ impl VectorCore {
 
     fn learn_scheduled(&mut self, maximum_updates: usize) -> Vec<LearnReport> {
         assert!(
-            self.actor_posterior_average.is_none(),
-            "actor posterior averaging is evaluation only"
-        );
-        assert!(
             self.action_temperature.is_none() && self.action_unimix.is_none(),
             "action temperature and unimix overrides are evaluation only"
-        );
-        assert_eq!(
-            self.posterior_mode,
-            ActionMode::Sample,
-            "greedy posterior is evaluation only"
         );
         let mut reports = self.learner.learn_scheduled(maximum_updates);
         if let Some(last) = reports.last_mut() {
@@ -777,7 +551,7 @@ impl FeatureVectorAgent {
     pub fn new(config: DreamerConfig, streams: usize) -> Result<Self, Box<dyn std::error::Error>> {
         config.check()?;
         check_capacity(&config, streams)?;
-        if config.observation_kind != ObservationKind::Features || config.video_encoder.is_some() {
+        if config.observation_kind != ObservationKind::Features {
             return Err(
                 "FeatureVectorAgent requires supplied features, not pixel/causal replay".into(),
             );
@@ -871,11 +645,6 @@ impl VectorPerception {
             Self::Learned(pixels) => {
                 core.acting.wait();
                 core.learner.replay.wait_device();
-                pixels.reset_rgb_history(
-                    metadata
-                        .iter()
-                        .filter_map(|&(id, flags, _)| flags.is_first.then_some(id)),
-                );
                 let frames = frames
                     .iter()
                     .map(|&(id, frame)| (id, frame.pixels(), frame.width(), frame.height()))
@@ -891,98 +660,7 @@ impl VectorPerception {
 /// Frozen LeVJEPA retains features; the jointly learned CNN retains RGB pixels.
 pub struct VectorDreamerAgent {
     perception: VectorPerception,
-    history: Option<PixelHistory>,
     pub(super) core: VectorCore,
-}
-
-/// Only current-chunk pixels, on GPU. Updating Tiny invalidates all its KVs;
-/// replaying these prefixes rebuilds them without resetting any RSSM stream.
-struct PixelHistory {
-    gpu: Arc<blade_graphics::Context>,
-    buffer: blade_graphics::Buffer,
-    copies: DeviceCopies,
-    streams: usize,
-}
-
-impl PixelHistory {
-    fn new(gpu: Arc<blade_graphics::Context>, streams: usize) -> Self {
-        use crate::vision::levjepa::{FRAMES, joint::PIXELS};
-        let buffer = gpu.create_buffer(blade_graphics::BufferDesc {
-            name: "kindle_live_pixel_history",
-            size: (streams * FRAMES * PIXELS * 4) as u64,
-            memory: blade_graphics::Memory::Device,
-        });
-        Self {
-            copies: DeviceCopies::new(Arc::clone(&gpu)),
-            gpu,
-            buffer,
-            streams,
-        }
-    }
-
-    fn store(&mut self, perception: &LeVJepaPerception, streams: &[usize]) {
-        use crate::vision::levjepa::{FRAMES, joint::PIXELS};
-        let source = perception.session().input_buffer("patches").unwrap();
-        let copies = streams
-            .iter()
-            .map(|&stream| {
-                let phase = (perception.chunk_positions()[stream] + FRAMES - 1) % FRAMES;
-                let mut source = source;
-                source.offset += (stream * PIXELS * 4) as u64;
-                (
-                    source,
-                    self.buffer
-                        .at(((stream * FRAMES + phase) * PIXELS * 4) as u64),
-                    PIXELS * 4,
-                )
-            })
-            .collect::<Vec<_>>();
-        self.copies.copy_regions(&copies);
-    }
-
-    fn refresh(&mut self, perception: &mut LeVJepaPerception) {
-        use crate::vision::levjepa::{FRAMES, PATCHES, joint::PIXELS};
-        let positions = perception.chunk_positions().to_vec();
-        let session = perception.session_mut();
-        session.wait();
-        self.copies.wait();
-        for phase in 0..positions.iter().copied().max().unwrap_or(0) {
-            let destination = session.input_buffer("patches").unwrap();
-            let copies = (0..self.streams)
-                .filter(|&stream| phase < positions[stream])
-                .map(|stream| {
-                    let mut destination = destination;
-                    destination.offset += (stream * PIXELS * 4) as u64;
-                    (
-                        self.buffer
-                            .at(((stream * FRAMES + phase) * PIXELS * 4) as u64),
-                        destination,
-                        PIXELS * 4,
-                    )
-                })
-                .collect::<Vec<_>>();
-            self.copies.copy_regions(&copies);
-            for (stream, &position) in positions.iter().enumerate() {
-                // An inactive stream's unused next slot may be overwritten;
-                // its valid prefix and arrival counter are untouched.
-                let frame = phase.min(position);
-                session.set_input_u32(&format!("frame.{stream}"), &[frame as u32]);
-                session.set_input_u32(
-                    &format!("last_token.{stream}"),
-                    &[((frame + 1) * PATCHES - 1) as u32],
-                );
-            }
-            session.step();
-            session.wait();
-        }
-    }
-}
-
-impl Drop for PixelHistory {
-    fn drop(&mut self) {
-        self.copies.wait();
-        self.gpu.destroy_buffer(self.buffer);
-    }
 }
 
 impl VectorDreamerAgent {
@@ -991,32 +669,17 @@ impl VectorDreamerAgent {
         streams: usize,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         config.check()?;
-        if config.rgb_spatial_decoder && config.rgb_context_lag.is_none() {
-            return Err("autoregressive spatial history is standalone world only".into());
-        }
-        if config.world_gaussian {
-            return Err("Gaussian state is standalone world only".into());
-        }
         check_capacity(&config, streams)?;
         if !config.observation_kind.is_rgb() {
             return Err(
-                "learned RGB requires observation_kind=rgb32, rgb48, rgb64, rgb96, rgb128 or rgb160".into(),
+                "learned RGB requires observation_kind=rgb32, rgb48, rgb64 or rgb96".into(),
             );
         }
         let side = config.observation_grid();
         let learner = DreamerCore::new(config)?;
-        let mut pixels = GpuPreprocessor::rgb(
-            Arc::clone(&learner.gpu),
-            streams,
-            side,
-            learner.config.observation_crop,
-        );
-        if learner.config.rgb_frame_pair {
-            pixels = pixels.with_frame_pair();
-        }
+        let pixels = GpuPreprocessor::rgb(Arc::clone(&learner.gpu), streams, side);
         Ok(Self {
             perception: VectorPerception::Learned(Box::new(pixels)),
-            history: None,
             core: VectorCore::new(learner, streams),
         })
     }
@@ -1031,19 +694,14 @@ impl VectorDreamerAgent {
             return Err("checkpoint is not a jointly learned RGB model".into());
         }
         let gpu = Arc::new(crate::init_gpu_context()?);
-        let mut pixels = GpuPreprocessor::rgb(
+        let pixels = GpuPreprocessor::rgb(
             Arc::clone(&gpu),
             streams,
             metadata.config.observation_grid(),
-            metadata.config.observation_crop,
         );
-        if metadata.config.rgb_frame_pair {
-            pixels = pixels.with_frame_pair();
-        }
         let learner = DreamerCore::restore_with_gpu(checkpoint.as_ref(), gpu, metadata)?;
         Ok(Self {
             perception: VectorPerception::Learned(Box::new(pixels)),
-            history: None,
             core: VectorCore::new(learner, streams),
         })
     }
@@ -1075,16 +733,11 @@ impl VectorDreamerAgent {
         let architecture = kind
             .levjepa_architecture()
             .ok_or("vector perception requires LeVJEPA")?;
-        if config.video_encoder.is_some()
-            && architecture != crate::vision::levjepa::Architecture::Tiny
-        {
-            return Err("joint/re-encoded replay requires the complete Tiny encoder".into());
-        }
         let identity = kind.identity(crate::vision::checkpoint_sha256(
             encoder_checkpoint.as_ref(),
         )?);
         let gpu = Arc::new(crate::init_gpu_context()?);
-        let mut perception = LeVJepaPerception::load_batched_with_architecture(
+        let perception = LeVJepaPerception::load_batched_with_architecture(
             architecture,
             encoder_checkpoint.as_ref(),
             streams,
@@ -1093,28 +746,8 @@ impl VectorDreamerAgent {
         )?;
         let mut learner = DreamerCore::with_gpu(config, gpu);
         learner.perception_identity = Some(identity);
-        if learner.config.video_encoder.is_some() {
-            let model = meganeura::data::safetensors::SafeTensorsModel::load(
-                encoder_checkpoint.as_ref().to_path_buf(),
-            )?;
-            crate::vision::levjepa::load_weights(
-                &mut learner.world_train,
-                &model,
-                0,
-                architecture,
-            )?;
-            learner.sync_world_inference();
-            share_matching(
-                &mut learner.world_train,
-                perception.session_mut(),
-                "encoder.",
-            );
-        }
-        let history = (learner.config.video_encoder == Some(crate::dreamer::VideoEncoder::Joint))
-            .then(|| PixelHistory::new(Arc::clone(&learner.gpu), streams));
         Ok(Self {
             perception: VectorPerception::Causal(Box::new(perception)),
-            history,
             core: VectorCore::new(learner, streams),
         })
     }
@@ -1139,26 +772,16 @@ impl VectorDreamerAgent {
             .ok_or("vector perception requires LeVJEPA")?;
         identity.verify_file(encoder_checkpoint.as_ref())?;
         let gpu = Arc::new(crate::init_gpu_context()?);
-        let mut perception = LeVJepaPerception::load_batched_with_architecture(
+        let perception = LeVJepaPerception::load_batched_with_architecture(
             architecture,
             encoder_checkpoint,
             streams,
             Some(Arc::clone(&gpu)),
             None,
         )?;
-        let mut learner = DreamerCore::restore_with_gpu(checkpoint.as_ref(), gpu, metadata)?;
-        if learner.config.video_encoder.is_some() {
-            share_matching(
-                &mut learner.world_train,
-                perception.session_mut(),
-                "encoder.",
-            );
-        }
-        let history = (learner.config.video_encoder == Some(crate::dreamer::VideoEncoder::Joint))
-            .then(|| PixelHistory::new(Arc::clone(&learner.gpu), streams));
+        let learner = DreamerCore::restore_with_gpu(checkpoint.as_ref(), gpu, metadata)?;
         Ok(Self {
             perception: VectorPerception::Causal(Box::new(perception)),
-            history,
             core: VectorCore::new(learner, streams),
         })
     }
@@ -1221,7 +844,6 @@ impl VectorDreamerAgent {
                 .map(|(id, _)| (*id, flags, Reward::default()))
                 .collect::<Vec<_>>(),
         );
-        self.store_history(&frames.iter().map(|a| a.0).collect::<Vec<_>>());
     }
 
     /// Critic values and scaled intrinsic bonuses for the exact live beliefs and
@@ -1235,18 +857,6 @@ impl VectorDreamerAgent {
     /// This only copies existing buffers: no forward pass, RNG or state update.
     pub fn policy_inputs_and_logits(&mut self) -> Result<(Vec<f32>, Vec<f32>), &'static str> {
         self.core.policy_inputs_and_logits()
-    }
-
-    /// Select each posterior category's mode without consuming posterior RNG.
-    /// Call before the first observation. This disables learning for this agent
-    /// instance; checkpoint configuration and weights remain unchanged. Restores
-    /// default to sampled posteriors, independently of action selection.
-    pub fn use_greedy_posterior_for_evaluation(&mut self) -> Result<(), &'static str> {
-        self.core.use_greedy_posterior_for_evaluation()
-    }
-
-    pub fn posterior_mode(&self) -> ActionMode {
-        self.core.posterior_mode
     }
 
     /// Set the action softmax temperature before the first observation. This
@@ -1274,23 +884,6 @@ impl VectorDreamerAgent {
         self.core.action_unimix
     }
 
-    /// Average conditional actor probabilities over extra posterior draws.
-    /// This does not replace the live recurrent state or consume its RNG stream.
-    pub fn set_actor_posterior_samples_for_evaluation(
-        &mut self,
-        samples: usize,
-    ) -> Result<(), &'static str> {
-        self.core
-            .set_actor_posterior_samples_for_evaluation(samples)
-    }
-
-    pub fn actor_posterior_samples(&self) -> Option<usize> {
-        self.core
-            .actor_posterior_average
-            .as_ref()
-            .map(|average| average.samples)
-    }
-
     pub fn act(&mut self, mode: ActionMode) -> Vec<usize> {
         self.core.act(mode)
     }
@@ -1305,27 +898,6 @@ impl VectorDreamerAgent {
         self.core.act_with_overrides(mode, overrides)
     }
 
-    /// Execute trusted labels and retain them for the optional replay actor loss.
-    /// Ordinary overrides and action masks never imply expert supervision.
-    pub fn act_with_expert_actions(
-        &mut self,
-        mode: ActionMode,
-        actions: &[Option<usize>],
-    ) -> Result<Vec<usize>, &'static str> {
-        self.core.act_with_expert_actions(mode, actions)
-    }
-
-    /// Label the current beliefs without forcing the recommended actions.
-    /// Optional ordinary overrides affect executed transitions, not the labels.
-    pub fn act_with_expert_labels(
-        &mut self,
-        mode: ActionMode,
-        labels: &[Option<usize>],
-        overrides: Option<&[Option<usize>]>,
-    ) -> Result<Vec<usize>, &'static str> {
-        self.core.act_with_expert_labels(mode, labels, overrides)
-    }
-
     pub fn observe(&mut self, transitions: &[(usize, Transition)]) -> Vec<Reward> {
         self.observe_refs(
             &transitions
@@ -1333,30 +905,6 @@ impl VectorDreamerAgent {
                 .map(|(id, t)| (*id, t))
                 .collect::<Vec<_>>(),
         )
-    }
-
-    /// Close auxiliary actor returns without changing episode or critic flags.
-    pub fn observe_with_actor_boundaries(
-        &mut self,
-        transitions: &[(usize, Transition)],
-        boundaries: &[bool],
-    ) -> Result<Vec<Reward>, &'static str> {
-        check_actor_boundaries(
-            &self.core.learner.config,
-            transitions.len(),
-            boundaries,
-            transitions.iter().map(|(_, transition)| transition.reward),
-        )?;
-        let rewards = self.observe(transitions);
-        for ((stream, _), &boundary) in transitions.iter().zip(boundaries) {
-            if boundary {
-                self.core
-                    .learner
-                    .replay
-                    .mark_actor_return_boundary(*stream, &self.core.learner.config);
-            }
-        }
-        Ok(rewards)
     }
 
     pub(super) fn observe_refs(&mut self, transitions: &[(usize, &Transition)]) -> Vec<Reward> {
@@ -1373,7 +921,6 @@ impl VectorDreamerAgent {
                 .map(|(id, t)| (*id, t.flags(), t.reward))
                 .collect::<Vec<_>>(),
         );
-        self.store_history(&transitions.iter().map(|a| a.0).collect::<Vec<_>>());
         rewards
     }
 
@@ -1405,59 +952,23 @@ impl VectorDreamerAgent {
             VectorPerception::Learned(pixels) => {
                 self.core.acting.wait();
                 self.core.learner.replay.wait_device();
-                pixels.reset_rgb_history(
-                    metadata
-                        .iter()
-                        .filter_map(|&(id, flags, _)| flags.is_first.then_some(id)),
-                );
                 pixels.gpu_frames(&mut self.core.observe, &frames);
                 self.core.ingest_prepared(&metadata)
             }
         };
         // GpuFrame's borrowed capture ownership ends on return. No data readback.
         self.core.acting.wait();
-        self.store_history(&arrivals.iter().map(|a| a.0).collect::<Vec<_>>());
         rewards
     }
 
     pub fn learn_scheduled(&mut self, maximum_updates: usize) -> Vec<LearnReport> {
-        let mut reports = self.core.learn_scheduled(maximum_updates);
-        if let Some(last) = reports.last_mut() {
-            self.refresh_encoder(last);
-        }
-        reports
+        self.core.learn_scheduled(maximum_updates)
     }
 
     pub fn learn(&mut self) -> Option<LearnReport> {
-        let mut report = self.core.learn()?;
-        self.refresh_encoder(&mut report);
-        Some(report)
+        self.core.learn()
     }
 
-    fn refresh_encoder(&mut self, report: &mut LearnReport) {
-        if let (Some(history), VectorPerception::Causal(perception)) =
-            (&mut self.history, &mut self.perception)
-        {
-            let started = Instant::now();
-            sync_matching(
-                &self.core.learner.world_train,
-                perception.session_mut(),
-                "encoder.",
-            );
-            history.refresh(perception);
-            let elapsed = started.elapsed().as_secs_f64();
-            report.timing.world_sync_seconds += elapsed;
-            report.timing.total_seconds += elapsed;
-        }
-    }
-
-    fn store_history(&mut self, streams: &[usize]) {
-        if let (Some(history), VectorPerception::Causal(perception)) =
-            (&mut self.history, &self.perception)
-        {
-            history.store(perception, streams);
-        }
-    }
     pub fn save_checkpoint(&mut self, path: impl AsRef<Path>) -> io::Result<()> {
         self.core.learner.save_checkpoint(path)
     }
@@ -1465,306 +976,9 @@ impl VectorDreamerAgent {
 
 impl Drop for VectorDreamerAgent {
     fn drop(&mut self) {
-        if let Some(history) = &mut self.history {
-            history.copies.wait();
-        }
         self.core.acting.wait();
         self.core.copies.wait();
         self.core.learner.replay.wait_device();
-    }
-}
-
-#[cfg(test)]
-mod joint_qualification {
-    use super::*;
-
-    #[test]
-    #[ignore = "requires declared GPU, oracle directory, KINDLE_JOINT_PROBE_MODE and fresh KINDLE_JOINT_PROBE_OUTPUT"]
-    fn full_video_updates() {
-        let mode = match std::env::var("KINDLE_JOINT_PROBE_MODE").unwrap().as_str() {
-            "joint" => crate::dreamer::VideoEncoder::Joint,
-            "frozen" => crate::dreamer::VideoEncoder::Frozen,
-            other => panic!("unknown probe mode {other}"),
-        };
-        let root = std::path::PathBuf::from(std::env::var("KINDLE_JOINT_TINY_REFERENCE").unwrap());
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
-        let checkpoint = Path::new(manifest["checkpoint"].as_str().unwrap());
-        assert_eq!(
-            crate::vision::checkpoint_sha256(checkpoint).unwrap(),
-            manifest["checkpoint_sha256"].as_str().unwrap()
-        );
-        let output = std::path::PathBuf::from(std::env::var("KINDLE_JOINT_PROBE_OUTPUT").unwrap());
-        std::fs::create_dir(&output).unwrap();
-        let mut config = DreamerConfig::new(18);
-        config.model_size = crate::dreamer::ModelSize::Size1M;
-        config.batch_size = 8;
-        config.batch_length = 16;
-        config.world_backprop_length = 16;
-        config.world_microbatch_size = Some(1);
-        config.replay_capacity = 8192;
-        config.seed = 1009;
-        config.video_encoder = Some(mode);
-        config.actor_critic_gradient = std::env::var_os("KINDLE_AC_GRADS").is_some();
-        config.loss_scales.reconstruction = 0.0;
-        config.loss_scales.future_prediction = 0.25;
-        config.validate();
-        eprintln!("full video probe: constructing {mode:?}");
-        let start = Instant::now();
-        let mut agent = VectorDreamerAgent::new(config.clone(), 8, checkpoint).unwrap();
-        let construction_seconds = start.elapsed().as_secs_f64();
-        let inspect = |agent: &VectorDreamerAgent| {
-            assert_eq!(
-                agent.gpu_device().device_name,
-                std::env::var("KINDLE_EXPECT_DEVICE_NAME").unwrap()
-            );
-            assert!(!agent.gpu_device().is_software_emulated);
-            let memory = agent.gpu_memory_budget();
-            assert!(memory.budget_bytes.saturating_sub(memory.usage_bytes) >= 2 << 30);
-            serde_json::to_value(memory).unwrap()
-        };
-        let constructed_memory = inspect(&agent);
-        eprintln!("constructed in {construction_seconds:.3}s; memory={constructed_memory}");
-        let parameter = |agent: &mut VectorDreamerAgent| {
-            let name = "encoder.patch_embed.proj.weight";
-            let session = &mut agent.core.learner.world_train;
-            let mut values = vec![0.0; session.param_size(name).unwrap()];
-            session.read_param(name, &mut values);
-            values
-        };
-        let before = parameter(&mut agent);
-        let frame = |stream: usize, tick: usize| {
-            RgbFrame::new(
-                224,
-                224,
-                (0..224 * 224 * 3)
-                    .map(|i| ((i * 37 + tick * 13 + stream * 71) % 256) as u8)
-                    .collect(),
-            )
-        };
-        agent.begin_episodes(&(0..8).map(|s| (s, frame(s, 0))).collect::<Vec<_>>());
-        // Leave a live prefix so the timing includes actual cache refresh.
-        for tick in 1..35 {
-            assert!(agent.act(ActionMode::Sample).iter().all(|&a| a < 18));
-            agent.observe(
-                &(0..8)
-                    .map(|s| {
-                        (
-                            s,
-                            Transition {
-                                frame: frame(s, tick),
-                                reward: Reward {
-                                    extrinsic: if (tick + s).is_multiple_of(7) {
-                                        1.0
-                                    } else {
-                                        0.0
-                                    },
-                                    intrinsic: 0.0,
-                                },
-                                terminated: false,
-                                truncated: false,
-                            },
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            );
-        }
-        let mut reports = Vec::new();
-        eprintln!("replay populated; starting three full updates");
-        for _ in 0..3 {
-            let report = agent.learn().expect("eight complete causal replay chunks");
-            assert!(report.world.total_loss.is_finite());
-            assert!(report.world.encoder_spread.is_finite() && report.world.encoder_spread > 0.0);
-            assert!(report.behavior.total_loss.is_finite());
-            println!("{}", serde_json::to_string(&report).unwrap());
-            reports.push(report);
-            inspect(&agent);
-        }
-        let after = parameter(&mut agent);
-        assert!(after.iter().all(|x| x.is_finite()));
-        assert_eq!(before != after, mode == crate::dreamer::VideoEncoder::Joint);
-        let updated_memory = inspect(&agent);
-        let saved = output.join("checkpoint");
-        agent.save_checkpoint(&saved).unwrap();
-        let last_session_gpu_timings = [
-            ("posterior", agent.core.learner.posterior_session()),
-            ("world", &agent.core.learner.world_train),
-            ("imagination", &agent.core.learner.imagination),
-            ("behavior", &agent.core.learner.behavior_train),
-        ]
-        .map(|(name, session)| {
-            (
-                name,
-                session
-                    .gpu_timings()
-                    .into_iter()
-                    .map(|(label, time)| (label, time.as_secs_f64()))
-                    .collect::<Vec<_>>(),
-            )
-        });
-        std::fs::write(output.join("result.json"), serde_json::to_vec_pretty(&serde_json::json!({
-            "config": config, "streams": 8, "synthetic_actions": 272, "game_actions": 0,
-            "construction_seconds": construction_seconds, "reports": reports,
-            "constructed_memory": constructed_memory, "updated_memory": updated_memory,
-            "encoder_moved": before != after,
-            "last_session_gpu_timings": last_session_gpu_timings,
-            "limitations": ["three synthetic updates, not learning or steady-state throughput", "replay only partly populated", "restore is separately qualified", "last session timings are not whole-update or device utilization"]
-        })).unwrap()).unwrap();
-        if std::env::var_os("KINDLE_JOINT_PROBE_PROFILE").is_some() {
-            agent
-                .core
-                .learner
-                .profile_sessions(output.join("profiles"))
-                .unwrap();
-        }
-    }
-
-    #[test]
-    #[ignore = "requires declared GPU, oracle directory and KINDLE_JOINT_RESTORE_CHECKPOINT"]
-    fn video_checkpoint_restore_is_frozen() {
-        let root = std::path::PathBuf::from(std::env::var("KINDLE_JOINT_TINY_REFERENCE").unwrap());
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
-        let saved =
-            std::path::PathBuf::from(std::env::var("KINDLE_JOINT_RESTORE_CHECKPOINT").unwrap());
-        let metadata = read_checkpoint_metadata(&saved).unwrap();
-        let tensors =
-            meganeura::data::safetensors::SafeTensorsModel::load(saved.join("world.safetensors"))
-                .unwrap();
-        let mut agent =
-            VectorDreamerAgent::restore(&saved, 8, manifest["checkpoint"].as_str().unwrap())
-                .unwrap();
-        assert_eq!(
-            agent.gpu_device().device_name,
-            std::env::var("KINDLE_EXPECT_DEVICE_NAME").unwrap()
-        );
-        assert!(!agent.gpu_device().is_software_emulated);
-        let memory = agent.gpu_memory_budget();
-        assert!(memory.budget_bytes.saturating_sub(memory.usage_bytes) >= 2 << 30);
-        assert_eq!(agent.learner_step(), metadata.learner_step);
-        assert_eq!(agent.environment_step(), metadata.environment_step);
-        let session = &mut agent.core.learner.world_train;
-        let names = session
-            .param_names()
-            .iter()
-            .filter(|n| n.starts_with("encoder."))
-            .map(|n| n.to_string())
-            .collect::<Vec<_>>();
-        assert_eq!(names.len(), 148);
-        for name in names {
-            let mut actual = vec![0.0; session.param_size(&name).unwrap()];
-            session.read_param(&name, &mut actual);
-            assert_eq!(actual, tensors.tensor_f32_auto(&name).unwrap(), "{name}");
-        }
-        agent.begin_episodes(
-            &(0..8)
-                .map(|s| {
-                    (
-                        s,
-                        RgbFrame::new(224, 224, vec![s as u8 * 17; 224 * 224 * 3]),
-                    )
-                })
-                .collect::<Vec<_>>(),
-        );
-        assert!(agent.act(ActionMode::Greedy).iter().all(|&a| a < 18));
-        assert_eq!(agent.learner_step(), metadata.learner_step);
-        println!(
-            "148 encoder tensors restored exactly; frozen action has zero updates; memory={memory:?}"
-        );
-    }
-
-    #[test]
-    #[ignore = "requires separately declared GPU and KINDLE_JOINT_TINY_REFERENCE oracle directory"]
-    fn joint_encoder_cache_matches_fresh_encoding_of_live_prefixes() {
-        let root = std::path::PathBuf::from(std::env::var("KINDLE_JOINT_TINY_REFERENCE").unwrap());
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
-        let checkpoint = Path::new(manifest["checkpoint"].as_str().unwrap());
-        assert_eq!(
-            crate::vision::checkpoint_sha256(checkpoint).unwrap(),
-            manifest["checkpoint_sha256"].as_str().unwrap()
-        );
-        let gpu = Arc::new(crate::init_gpu_context().unwrap());
-        let device = gpu.device_information();
-        assert_eq!(
-            device.device_name,
-            std::env::var("KINDLE_EXPECT_DEVICE_NAME").unwrap()
-        );
-        assert!(!device.is_software_emulated);
-        let load = || {
-            LeVJepaPerception::load_batched_with_architecture(
-                crate::vision::levjepa::Architecture::Tiny,
-                checkpoint,
-                2,
-                Some(Arc::clone(&gpu)),
-                None,
-            )
-            .unwrap()
-        };
-        let mut actual = load();
-        let mut reference = load();
-        let mut history = PixelHistory::new(Arc::clone(&gpu), 2);
-        let memory = gpu.memory_stats();
-        assert!(memory.budget.saturating_sub(memory.usage) >= 2 << 30);
-        let frame = |stream: usize, tick: usize| {
-            RgbFrame::new(
-                224,
-                224,
-                (0..224 * 224 * 3)
-                    .map(|i| ((i * 37 + tick * 13 + stream * 71) % 256) as u8)
-                    .collect(),
-            )
-        };
-        let mut prefixes = [Vec::new(), Vec::new()];
-        for tick in 0..24 {
-            for (stream, prefix) in prefixes.iter_mut().enumerate() {
-                if stream == 1 && tick % 3 == 0 {
-                    continue;
-                }
-                let reset = prefix.is_empty() || (stream == 1 && tick == 11);
-                if reset || actual.chunk_positions()[stream] == 0 {
-                    prefix.clear();
-                }
-                prefix.push(frame(stream, tick));
-                actual.encode_frames_rgb8(&[(stream, prefix.last().unwrap(), reset)]);
-                history.store(&actual, &[stream]);
-            }
-        }
-        // Emulate an optimizer weight change; compare refresh to a separately
-        // rebuilt prefix using the original RGB, not PixelHistory's buffers.
-        let name = "encoder.patch_embed.proj.bias";
-        let mut bias = vec![0.0; 192];
-        actual.session().read_param(name, &mut bias);
-        for (i, value) in bias.iter_mut().enumerate() {
-            *value += (i % 5) as f32 * 0.007;
-        }
-        actual.session_mut().set_parameter(name, &bias);
-        reference.session_mut().set_parameter(name, &bias);
-        let positions = actual.chunk_positions().to_vec();
-        history.refresh(&mut actual);
-        assert_eq!(actual.chunk_positions(), positions);
-        for phase in 0..positions.iter().copied().max().unwrap() {
-            let arrivals = prefixes
-                .iter()
-                .enumerate()
-                .filter(|(stream, _)| phase < positions[*stream])
-                .map(|(stream, frames)| (stream, &frames[phase], phase == 0))
-                .collect::<Vec<_>>();
-            reference.encode_frames_rgb8(&arrivals);
-        }
-        for tick in 24..27 {
-            let next = [frame(0, tick), frame(1, tick)];
-            let arrivals = [(0, &next[0], false), (1, &next[1], tick == 26)];
-            let actual = actual.encode_frames_rgb8(&arrivals);
-            let reference = reference.encode_frames_rgb8(&arrivals);
-            for (a, b) in actual.iter().zip(&reference) {
-                for (&a, &b) in a.as_slice().iter().zip(b.as_slice()) {
-                    assert!((a - b).abs() < 1e-4 * b.abs() + 1e-5, "{a} != {b}");
-                }
-            }
-        }
-        // History must complete before its session-owned sources are dropped.
-        history.copies.wait();
     }
 }
 
@@ -2007,86 +1221,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU; posterior argmax, independent RNG and evaluation-only guards"]
-    fn greedy_posterior_matches_logits_without_consuming_rng() {
-        let config = config();
-        let size = config.network();
-        let mut agent = FeatureVectorAgent::new(config.clone(), 2).unwrap();
-        assert_eq!(agent.core.posterior_mode, ActionMode::Sample);
-        agent.core.use_greedy_posterior_for_evaluation().unwrap();
-        let posterior_rngs = |core: &VectorCore| {
-            core.streams
-                .iter()
-                .map(|stream| stream.posterior_rng.clone().random::<u64>())
-                .collect::<Vec<_>>()
-        };
-        let before_rng = posterior_rngs(&agent.core);
-        agent.begin_episodes((0..2).map(|id| (id, observation(id, 0))).collect());
-        assert!(agent.core.use_greedy_posterior_for_evaluation().is_err());
-        for time in 1..6 {
-            agent.core.observe.wait();
-            agent.core.acting.wait();
-            let mut logits = vec![0.0; 2 * size.stoch * size.classes];
-            agent.core.observe.read_output_by_index(1, &mut logits);
-            assert!(logits.iter().all(|value| value.is_finite()));
-            for id in 0..2 {
-                let feature = agent.core.feature(id);
-                for (category, onehot) in feature[size.deter..].chunks(size.classes).enumerate() {
-                    assert_eq!(onehot.iter().sum::<f32>(), 1.0);
-                    assert!(onehot.iter().all(|&value| value == 0.0 || value == 1.0));
-                    let selected = onehot.iter().position(|&value| value == 1.0).unwrap();
-                    let offset = (id * size.stoch + category) * size.classes;
-                    let values = &logits[offset..offset + size.classes];
-                    assert_eq!(
-                        values[selected],
-                        values.iter().copied().fold(f32::NEG_INFINITY, f32::max)
-                    );
-                }
-            }
-            agent.act(if time % 2 == 0 {
-                ActionMode::Greedy
-            } else {
-                ActionMode::Sample
-            });
-            let last = time == 3;
-            agent.observe(
-                (0..2)
-                    .map(|id| {
-                        (
-                            id,
-                            observation(id, time),
-                            FrameFlags {
-                                is_last: last,
-                                is_terminal: last,
-                                ..Default::default()
-                            },
-                            Reward::default(),
-                        )
-                    })
-                    .collect(),
-            );
-            if last {
-                assert!(agent.core.streams.iter().all(|stream| stream.needs_reset));
-                assert!(agent.core.use_greedy_posterior_for_evaluation().is_err());
-                agent.begin_episodes((0..2).map(|id| (id, observation(id, 100))).collect());
-            }
-        }
-        assert_eq!(posterior_rngs(&agent.core), before_rng);
-        assert_eq!(agent.learner().learner_step(), 0);
-        for scheduled in [false, true] {
-            let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if scheduled {
-                    agent.core.learn_scheduled(1);
-                } else {
-                    agent.core.learn();
-                }
-            }));
-            assert!(rejected.is_err());
-        }
-        assert_eq!(agent.learner().learner_step(), 0);
-    }
-
-    #[test]
     #[ignore = "requires GPU; exact live actor buffers and readback state invariance"]
     fn tiny_policy_readback_preserves_live_state_and_action_rng() {
         let mut config = DreamerConfig::tiny(3);
@@ -2288,29 +1422,6 @@ mod tests {
     }
 
     #[test]
-    fn video_capacity_accounts_for_nonoverlapping_chunks() {
-        let mut config = DreamerConfig::tiny(3);
-        config.batch_size = 8;
-        config.batch_length = 16;
-        config.world_backprop_length = 16;
-        config.video_encoder = Some(crate::dreamer::VideoEncoder::Joint);
-        config.loss_scales.reconstruction = 0.0;
-        config.loss_scales.future_prediction = 0.25;
-        assert_eq!(config.replay_warmup_sequences(), 8);
-        assert_eq!(config.replay_warmup_frames(), 144);
-        config.replay_capacity = 255;
-        assert!(check_capacity(&config, 8).is_err());
-        config.replay_capacity = 256;
-        assert!(check_capacity(&config, 8).is_ok());
-        config.check().unwrap();
-        assert!(FeatureVectorAgent::new(config.clone(), 8).is_err());
-        assert!(
-            VectorDreamerAgent::with_perception(config, 8, PerceptionKind::LeVJepa, "unused")
-                .is_err()
-        );
-    }
-
-    #[test]
     fn rgb_configuration_refusals_precede_device_initialization() {
         let config = DreamerConfig::tiny(3);
         assert!(VectorDreamerAgent::learned_rgb(config.clone(), 2).is_err());
@@ -2352,28 +1463,15 @@ mod tests {
         check_rgb_replay_and_restore(true, true);
     }
 
-    #[test]
-    #[ignore = "requires guarded GPU; frame-pair replay, learning and frozen restore"]
-    fn tiny_cdp_frame_pair_replay_and_checkpoint_restore() {
-        let checkpoint = check_rgb_vector_replay_and_restore(true, true, true);
-        check_rgb_single_restore(&checkpoint);
-        fs::remove_dir_all(checkpoint).unwrap();
-    }
-
     fn check_rgb_replay_and_restore(cdp: bool, exploration: bool) {
-        let checkpoint = check_rgb_vector_replay_and_restore(cdp, exploration, false);
+        let checkpoint = check_rgb_vector_replay_and_restore(cdp, exploration);
         check_rgb_single_restore(&checkpoint);
         fs::remove_dir_all(checkpoint).unwrap();
     }
 
-    fn check_rgb_vector_replay_and_restore(
-        cdp: bool,
-        exploration: bool,
-        frame_pair: bool,
-    ) -> std::path::PathBuf {
+    fn check_rgb_vector_replay_and_restore(cdp: bool, exploration: bool) -> std::path::PathBuf {
         let mut config = DreamerConfig::tiny(3);
         config.observation_kind = ObservationKind::Rgb64;
-        config.rgb_frame_pair = frame_pair;
         config.replay_capacity = 32;
         config.train_ratio = 0.0;
         config.disagreement_bonus = exploration;
@@ -2396,10 +1494,7 @@ mod tests {
                 19,
                 13,
                 (0..19 * 13 * 3)
-                    .map(|i| {
-                        (((if frame_pair { i % 3 } else { i }) * 17 + time * 11 + id * 31) % 256)
-                            as u8
-                    })
+                    .map(|i| ((i * 17 + time * 11 + id * 31) % 256) as u8)
                     .collect(),
             )
         };
@@ -2445,44 +1540,6 @@ mod tests {
         assert!(before.observations.iter().all(|row| row.len()
             == config.batch_size * config.observation_dim()
             && row.iter().all(|x| (-0.5..=0.5).contains(x))));
-        if frame_pair {
-            let color = |id, time| {
-                (0..3)
-                    .map(|channel| {
-                        ((channel * 17 + time * 11 + id * 31) % 256) as f32 / 255.0 - 0.5
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let mut allowed = Vec::new();
-            for id in 0..2 {
-                for time in 0..12 {
-                    let mut pair = color(id, if time == 0 { 0 } else { time - 1 });
-                    pair.extend(color(id, time));
-                    allowed.push(pair);
-                }
-            }
-            let mut reset = color(0, 12);
-            reset.extend(color(0, 12));
-            allowed.push(reset);
-            for row in &before.observations {
-                for pair in row.chunks_exact(config.observation_dim()) {
-                    let colors = pair
-                        .chunks_exact(64 * 64)
-                        .map(|plane| {
-                            assert!(plane.iter().all(|&value| value == plane[0]));
-                            plane[0]
-                        })
-                        .collect::<Vec<_>>();
-                    assert!(
-                        allowed.iter().any(|expected| expected
-                            .iter()
-                            .zip(&colors)
-                            .all(|(expected, actual)| (expected - actual).abs() < 2e-6)),
-                        "replay pair crossed stream or reset: {colors:?}"
-                    );
-                }
-            }
-        }
         let names = agent
             .core
             .learner
@@ -2586,49 +1643,6 @@ mod tests {
     }
 
     #[test]
-    fn expert_labels_require_configuration_and_validate_every_stream() {
-        let mut config = DreamerConfig::tiny(3);
-        assert!(check_expert_labels(&config, 2, &[None, None]).is_err());
-        config.expert_imitation = Some(super::super::super::ExpertImitation {
-            scale: 1.0,
-            action_weights: vec![1.0; 3],
-            world_gradient: false,
-            decay: None,
-        });
-        assert!(check_expert_labels(&config, 2, &[Some(2), None]).is_ok());
-        assert!(check_expert_labels(&config, 2, &[None, None]).is_ok());
-        assert!(check_expert_labels(&config, 2, &[Some(0)]).is_err());
-        assert!(check_expert_labels(&config, 2, &[Some(0), Some(3)]).is_err());
-        assert!(check_expert_labels(&config, 2, &[Some(usize::MAX), None]).is_err());
-    }
-
-    #[test]
-    fn actor_boundary_arguments_are_checked_before_observation() {
-        let mut config = DreamerConfig::tiny(3);
-        let good = Reward::default();
-        assert!(check_actor_boundaries(&config, 1, &[true], [good].into_iter()).is_err());
-        config.replay_actor_auxiliary_boundaries = true;
-        assert!(check_actor_boundaries(&config, 2, &[false, true], [good; 2].into_iter()).is_ok());
-        assert!(check_actor_boundaries(&config, 2, &[false], [good; 2].into_iter()).is_err());
-        for value in [-1.0, f32::NAN, f32::INFINITY] {
-            for reward in [
-                Reward {
-                    extrinsic: value,
-                    ..good
-                },
-                Reward {
-                    intrinsic: value,
-                    ..good
-                },
-            ] {
-                assert!(
-                    check_actor_boundaries(&config, 1, &[false], [reward].into_iter()).is_err()
-                );
-            }
-        }
-    }
-
-    #[test]
     fn action_overrides_preserve_policy_rng_draws_and_default_selection() {
         let logits = [0.4, -0.9, 2.0];
         let mut reference = StdRng::seed_from_u64(73);
@@ -2698,284 +1712,6 @@ mod tests {
         for (&a, &b) in left.iter().zip(right) {
             assert!((a - b).abs() < 1e-4, "{a} != {b}");
         }
-    }
-
-    #[test]
-    #[ignore = "requires a separately guarded expert replay/actor update check"]
-    fn expert_actions_are_explicit_and_train_the_replay_actor() {
-        check_expert_actions(false);
-    }
-
-    #[test]
-    #[ignore = "requires a separately guarded expert world update check"]
-    fn expert_world_loss_matches_the_preupdate_replay_actor_loss() {
-        check_expert_actions(true);
-    }
-
-    #[test]
-    #[ignore = "requires a separately guarded passive-label action/replay/update check"]
-    fn passive_labels_preserve_actions_beliefs_and_independent_replay_targets() {
-        let mut config = config();
-        config.learning_rate_warmup = 0;
-        config.loss_scales.policy = 0.0;
-        config.expert_imitation = Some(super::super::super::ExpertImitation {
-            scale: 1.0,
-            action_weights: vec![0.05, 1.0, 1.0],
-            world_gradient: true,
-            decay: None,
-        });
-        let gpu = Arc::new(crate::init_gpu_context().unwrap());
-        assert_eq!(
-            gpu.device_information().device_name,
-            std::env::var("KINDLE_EXPECT_DEVICE_NAME").unwrap()
-        );
-        let mut baseline =
-            VectorCore::new(DreamerCore::with_gpu(config.clone(), Arc::clone(&gpu)), 2);
-        let mut labeled = VectorCore::new(DreamerCore::with_gpu(config.clone(), gpu), 2);
-        let first = FrameFlags {
-            is_first: true,
-            ..Default::default()
-        };
-        for vector in [&mut baseline, &mut labeled] {
-            vector.ingest(
-                (0..2)
-                    .map(|id| (id, observation(id, 0), first, Reward::default()))
-                    .collect(),
-            );
-        }
-        let before_rng: Vec<_> = labeled
-            .streams
-            .iter()
-            .map(|stream| stream.policy_rng.clone().random::<u64>())
-            .collect();
-        for labels in [vec![Some(0)], vec![None, Some(3)]] {
-            assert!(
-                labeled
-                    .act_with_expert_labels(ActionMode::Sample, &labels, None)
-                    .is_err()
-            );
-        }
-        assert!(
-            labeled
-                .act_with_expert_labels(ActionMode::Sample, &[Some(2), None], Some(&[Some(0)]))
-                .is_err()
-        );
-        assert!(
-            labeled
-                .streams
-                .iter()
-                .all(|stream| stream.pending_action.is_none() && stream.pending_expert.is_none())
-        );
-        assert_eq!(
-            before_rng,
-            labeled
-                .streams
-                .iter()
-                .map(|stream| stream.policy_rng.clone().random::<u64>())
-                .collect::<Vec<_>>()
-        );
-        let mut disagreements = 0;
-        for time in 1..9 {
-            let overrides = [if time % 3 == 0 { Some(0) } else { None }, None];
-            let expected = baseline
-                .act_with_overrides(ActionMode::Sample, &overrides)
-                .unwrap();
-            let actions = labeled
-                .act_with_expert_labels(ActionMode::Sample, &[Some(2), None], Some(&overrides))
-                .unwrap();
-            assert_eq!(actions, expected);
-            disagreements += usize::from(actions[0] != 2);
-            assert_eq!(labeled.streams[0].pending_expert, Some(2));
-            assert_eq!(labeled.streams[1].pending_expert, None);
-            for vector in [&mut baseline, &mut labeled] {
-                vector.ingest(
-                    (0..2)
-                        .map(|id| {
-                            (
-                                id,
-                                observation(id, time),
-                                FrameFlags::default(),
-                                Reward::default(),
-                            )
-                        })
-                        .collect(),
-                );
-            }
-        }
-        assert!(disagreements > 0);
-        let mut baseline_rng = StdRng::seed_from_u64(911);
-        let mut labeled_rng = baseline_rng.clone();
-        let mut supervised_sample_rng = None;
-        for _ in 0..16 {
-            let sample_rng = labeled_rng.clone();
-            let a = baseline
-                .learner
-                .replay
-                .sample(&config, &mut baseline_rng)
-                .unwrap();
-            let b = labeled
-                .learner
-                .replay
-                .sample(&config, &mut labeled_rng)
-                .unwrap();
-            assert_eq!(a.previous_actions, b.previous_actions);
-            assert_eq!(a.observations, b.observations);
-            assert_eq!(a.initial_deter, b.initial_deter);
-            assert_eq!(a.initial_stoch, b.initial_stoch);
-            assert!(
-                a.previous_expert_action
-                    .iter()
-                    .flatten()
-                    .all(Option::is_none)
-            );
-            let (targets, count) = b.expert_targets(&config);
-            if count > 0 && supervised_sample_rng.is_none() {
-                supervised_sample_rng = Some(sample_rng);
-            }
-            assert!(
-                targets
-                    .chunks(3)
-                    .all(|row| row == [0., 0., 0.] || row == [0., 0., 1.])
-            );
-        }
-        assert_eq!(
-            baseline.learner.environment_step,
-            labeled.learner.environment_step
-        );
-        assert_eq!(baseline.learner.learner_step, 0);
-        labeled.learner.rngs.replay = supervised_sample_rng.expect("sampled supervised replay");
-        let before = labeled
-            .learner
-            .behavior_train
-            .read_params(&["behavior.actor.out.bias"]);
-        let report = labeled.learn().unwrap();
-        let expert = report.behavior.expert_imitation.unwrap();
-        let world = report.world.expert_imitation_loss.unwrap();
-        assert!(expert.loss.is_finite() && expert.loss > 0. && expert.labeled_rows > 0);
-        assert!((expert.loss - world).abs() < 2e-4);
-        let after = labeled
-            .learner
-            .behavior_train
-            .read_params(&["behavior.actor.out.bias"]);
-        assert_ne!(before, after);
-        assert!(after.iter().flatten().all(|x| x.is_finite()));
-        println!(
-            "passive disagreements={disagreements} labels={} actor_loss={} world_loss={world}",
-            expert.labeled_rows, expert.loss
-        );
-    }
-
-    fn check_expert_actions(world_gradient: bool) {
-        let mut config = config();
-        config.learning_rate_warmup = 0;
-        config.loss_scales.policy = 0.0;
-        config.expert_imitation = Some(super::super::super::ExpertImitation {
-            scale: 2.0,
-            action_weights: vec![0.05, 1.0, 1.0],
-            world_gradient,
-            decay: None,
-        });
-        let gpu = Arc::new(crate::init_gpu_context().unwrap());
-        assert_eq!(
-            gpu.device_information().device_name,
-            std::env::var("KINDLE_EXPECT_DEVICE_NAME").unwrap()
-        );
-        let learner = DreamerCore::with_gpu(config, gpu);
-        let mut vector = VectorCore::new(learner, 2);
-        let first = FrameFlags {
-            is_first: true,
-            ..Default::default()
-        };
-        vector.ingest(
-            (0..2)
-                .map(|id| (id, observation(id, 0), first, Reward::default()))
-                .collect(),
-        );
-        assert!(
-            vector
-                .act_with_expert_actions(ActionMode::Sample, &[Some(0)])
-                .is_err()
-        );
-        assert!(
-            vector
-                .act_with_expert_actions(ActionMode::Sample, &[Some(99), None])
-                .is_err()
-        );
-        assert!(
-            vector
-                .streams
-                .iter()
-                .all(|stream| stream.pending_action.is_none() && stream.pending_expert.is_none())
-        );
-        for time in 1..9 {
-            if time == 2 {
-                vector
-                    .act_with_overrides(ActionMode::Sample, &[Some(0), Some(1)])
-                    .unwrap();
-                assert!(
-                    vector
-                        .streams
-                        .iter()
-                        .all(|stream| stream.pending_expert.is_none())
-                );
-            } else {
-                let actions = vector
-                    .act_with_expert_actions(ActionMode::Sample, &[Some(2), None])
-                    .unwrap();
-                assert_eq!(actions[0], 2);
-                assert!(
-                    vector.streams[0].pending_expert == Some(2)
-                        && vector.streams[1].pending_expert.is_none()
-                );
-            }
-            vector.ingest(
-                (0..2)
-                    .map(|id| {
-                        (
-                            id,
-                            observation(id, time),
-                            FrameFlags::default(),
-                            Reward::default(),
-                        )
-                    })
-                    .collect(),
-            );
-            assert!(
-                vector
-                    .streams
-                    .iter()
-                    .all(|stream| stream.pending_expert.is_none())
-            );
-        }
-        let mut before = vec![0.0; 3];
-        vector
-            .learner
-            .behavior_train
-            .read_param("behavior.actor.out.bias", &mut before);
-        let report = vector.learn().unwrap();
-        let expert = report.behavior.expert_imitation.unwrap();
-        assert!(expert.labeled_rows > 0 && expert.weight_sum > 0.0 && expert.loss > 0.0);
-        if world_gradient {
-            let world_loss = report.world.expert_imitation_loss.unwrap();
-            assert!(
-                (world_loss - expert.loss).abs() < 2e-4,
-                "{world_loss} != {}",
-                expert.loss
-            );
-        } else {
-            assert_eq!(report.world.expert_imitation_loss, None);
-        }
-        let mut after = vec![0.0; 3];
-        vector
-            .learner
-            .behavior_train
-            .read_param("behavior.actor.out.bias", &mut after);
-        assert_ne!(before, after);
-        assert!(after.iter().all(|x| x.is_finite()));
-        println!(
-            "expert labels={} weight_sum={} loss={}",
-            expert.labeled_rows, expert.weight_sum, expert.loss
-        );
     }
 
     #[test]

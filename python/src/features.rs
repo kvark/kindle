@@ -38,9 +38,7 @@ impl PyFeatureCore {
         let config: DreamerConfig =
             serde_json::from_str(&encoded).map_err(|e| PyValueError::new_err(e.to_string()))?;
         config.check().map_err(PyValueError::new_err)?;
-        if config.video_encoder.is_some()
-            || config.observation_kind != kindle::ObservationKind::Features
-        {
+        if config.observation_kind != kindle::ObservationKind::Features {
             return Err(PyValueError::new_err(
                 "FeatureCore requires already encoded features",
             ));
@@ -54,9 +52,7 @@ impl PyFeatureCore {
     fn restore(_class: &Bound<'_, PyType>, checkpoint: &str) -> PyResult<Self> {
         let inner =
             DreamerCore::restore(checkpoint).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        if inner.config().video_encoder.is_some()
-            || inner.config().observation_kind != kindle::ObservationKind::Features
-        {
+        if inner.config().observation_kind != kindle::ObservationKind::Features {
             return Err(PyValueError::new_err("expected a saved-feature core"));
         }
         Ok(Self { inner })

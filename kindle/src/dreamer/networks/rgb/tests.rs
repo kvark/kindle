@@ -203,288 +203,13 @@ fn rgb96_scalar_reference_keeps_all_spatial_tokens() {
 #[test]
 #[ignore = "requires GPU; independent scalar CNN values and finite-difference gradients"]
 fn tiny_rgb_encoder_matches_independent_reference() {
-    check_encoder_reference(false, false, false);
-}
-
-#[test]
-#[ignore = "requires guarded GPU; six-channel scalar CNN and both-frame derivatives"]
-fn tiny_rgb_frame_pair_encoder_matches_independent_reference() {
-    check_encoder_reference(true, false, false);
-}
-
-#[test]
-#[ignore = "requires guarded GPU and KINDLE_RGB_PAIR_DERIVATIVES output path"]
-fn capture_tiny_rgb_frame_pair_encoder_derivatives() {
-    check_encoder_reference(true, false, true);
-}
-
-#[test]
-#[ignore = "requires guarded GPU; coordinate CNN values and RGB/x/y weight derivatives"]
-fn tiny_rgb_coordinate_encoder_matches_independent_reference() {
-    check_encoder_reference(false, true, false);
-}
-
-fn check_encoder_reference(frame_pair: bool, coordinates: bool, capture: bool) {
-    check_encoder_at_side(frame_pair, coordinates, capture, ObservationKind::Rgb64);
+    check_encoder_at_side(ObservationKind::Rgb64);
 }
 
 #[test]
 #[ignore = "requires separately guarded RGB96 scalar CNN and derivative qualification"]
 fn tiny_rgb96_encoder_matches_spatial_reference() {
-    check_encoder_at_side(false, false, false, ObservationKind::Rgb96);
-}
-
-#[test]
-#[ignore = "requires a GPU; the scalar CNN reference at the wider sides"]
-fn tiny_rgb128_and_rgb160_encoders_match_spatial_reference() {
-    check_encoder_at_side(false, false, false, ObservationKind::Rgb128);
-    check_encoder_at_side(false, false, false, ObservationKind::Rgb160);
-}
-
-fn check_encoder_at_side(
-    frame_pair: bool,
-    coordinates: bool,
-    capture: bool,
-    kind: ObservationKind,
-) {
-    let mut config = DreamerConfig::tiny(3);
-    config.observation_kind = kind;
-    let side = config.observation_grid();
-    config.rgb_frame_pair = frame_pair;
-    config.rgb_coordinates = coordinates;
-    let mut graph = Graph::new();
-    let encoder = Encoder::new(&mut graph, &config);
-    let input = graph.input("pixels", &[2, config.observation_dim()]);
-    let output = encoder.forward(&mut graph, input, 2);
-    let squared = graph.mul(output, output);
-    let loss = graph.mean_all(squared);
-    graph.set_outputs(vec![loss, output]);
-    let gpu = Arc::new(crate::init_gpu_context().unwrap());
-    let mut session = build_session(&graph, &gpu, meganeura::Mode::Training, false);
-    initialize_d3(&mut session, &graph, 103);
-    check_device(&session);
-    let names = session
-        .param_names()
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let mut parameters = HashMap::new();
-    for name in names {
-        let mut values = vec![0.0; session.param_size(&name).unwrap()];
-        session.read_param(&name, &mut values);
-        parameters.insert(name, values);
-    }
-    let pixels = (0..2 * config.observation_dim())
-        .map(|i| ((i * 37 + i / 43) % 256) as f32 / 255.0 - 0.5)
-        .collect::<Vec<_>>();
-    session.set_input("pixels", &pixels);
-    session.step();
-    session.wait();
-    let reference_pixels = if coordinates {
-        let mut augmented = Vec::new();
-        for frame in pixels.chunks_exact(config.observation_dim()) {
-            augmented.extend_from_slice(frame);
-            for axis in 0..2 {
-                for y in 0..side {
-                    for x in 0..side {
-                        let position = if axis == 0 { x } else { y };
-                        augmented
-                            .push(((2 * position + 1) as f64 / (2 * side) as f64 - 0.5) as f32);
-                    }
-                }
-            }
-        }
-        augmented
-    } else {
-        pixels.clone()
-    };
-    let expected = reference_at_side(&reference_pixels, &parameters, side);
-    assert_eq!(expected.len(), 2 * config.encoded_observation_dim());
-    let mut actual = vec![0.0; expected.len()];
-    session.read_output_by_index(1, &mut actual);
-    for (&a, &b) in actual.iter().zip(&expected) {
-        assert!((f64::from(a) - b).abs() < 3e-4, "{a} != {b}");
-    }
-    let scalar_loss = |p: &HashMap<String, Vec<f32>>| {
-        let values = reference_at_side(&reference_pixels, p, side);
-        values.iter().map(|x| x * x).sum::<f64>() / values.len() as f64
-    };
-    assert!((f64::from(session.read_loss()) - scalar_loss(&parameters)).abs() < 3e-4);
-    if capture {
-        let mut gradients = HashMap::new();
-        for (name, values) in &parameters {
-            let mut gradient = vec![0.0; values.len()];
-            session.read_param_grad(name, &mut gradient);
-            assert!(gradient.iter().all(|value| value.is_finite()));
-            gradients.insert(name, gradient);
-        }
-        let path = std::env::var_os("KINDLE_RGB_PAIR_DERIVATIVES")
-            .expect("explicit derivative capture path");
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .unwrap();
-        serde_json::to_writer(file, &serde_json::json!({
-            "seed": 103, "input_channels": config.observation_channels(), "batch": 2, "side": side,
-            "normalization_epsilon": DREAMER_NORM_EPSILON, "precision": config.training_precision,
-            "pixels": pixels, "parameters": parameters, "gradients": gradients,
-            "gpu_outputs": actual, "scalar_outputs": expected, "gpu_loss": session.read_loss(),
-        })).unwrap();
-        return;
-    }
-    let mut checks = vec![
-        ("cnn0.weight", None),
-        ("cnn1.bias", None),
-        ("cnn2.norm.weight", None),
-        ("cnn3.weight", None),
-    ];
-    if frame_pair {
-        checks[0].1 = Some(0);
-        checks.push(("cnn0.weight", Some(1)));
-    }
-    if coordinates {
-        checks[0].1 = Some(0);
-        checks.extend([("cnn0.weight", Some(1)), ("cnn0.weight", Some(2))]);
-    }
-    for (suffix, image) in checks {
-        let name = format!("world.representation.encoder.{suffix}");
-        let mut gradient = vec![0.0; parameters[&name].len()];
-        session.read_param_grad(&name, &mut gradient);
-        let lane = (0..gradient.len())
-            .filter(|&i| {
-                image.is_none_or(|image| {
-                    if coordinates {
-                        let channel = (i / 25) % 5;
-                        if image == 0 {
-                            channel < 3
-                        } else {
-                            channel == image + 2
-                        }
-                    } else {
-                        (i / 25) % 6 / 3 == image
-                    }
-                })
-            })
-            .max_by(|&a, &b| gradient[a].abs().total_cmp(&gradient[b].abs()))
-            .unwrap();
-        assert!(gradient[lane].is_finite() && gradient[lane].abs() > 1e-6);
-        let original = parameters[&name][lane];
-        // The paired fixture crosses max-pool boundaries at 1e-4; 1e-5 and
-        // 1e-6 converge without changing winners in the independent reference.
-        let step = if frame_pair || coordinates || side == 96 {
-            1e-5
-        } else {
-            1e-4
-        };
-        parameters.get_mut(&name).unwrap()[lane] = original + step;
-        let plus = scalar_loss(&parameters);
-        let high = parameters[&name][lane];
-        parameters.get_mut(&name).unwrap()[lane] = original - step;
-        let minus = scalar_loss(&parameters);
-        let low = parameters[&name][lane];
-        parameters.get_mut(&name).unwrap()[lane] = original;
-        let expected = (plus - minus) / f64::from(high - low);
-        assert!(
-            (f64::from(gradient[lane]) - expected).abs() < 3e-4 + expected.abs() * 0.003,
-            "{name}: {} != {expected}",
-            gradient[lane]
-        );
-    }
-}
-
-#[test]
-fn rgb_coordinate_planes_and_graph_preserve_replay_geometry() {
-    for (kind, side) in [
-        (ObservationKind::Rgb32, 32),
-        (ObservationKind::Rgb48, 48),
-        (ObservationKind::Rgb64, 64),
-    ] {
-        let planes = coordinate_planes(side);
-        assert_eq!(planes.len(), 2 * side * side);
-        for y in 0..side {
-            for x in 0..side {
-                let index = y * side + x;
-                assert!(
-                    (f64::from(planes[index]) - ((x as f64 + 0.5) / side as f64 - 0.5)).abs()
-                        < 3e-8
-                );
-                assert!(
-                    (f64::from(planes[side * side + index])
-                        - ((y as f64 + 0.5) / side as f64 - 0.5))
-                        .abs()
-                        < 3e-8
-                );
-            }
-        }
-        let mut config = DreamerConfig::tiny(18);
-        config.model_size = crate::ModelSize::Size12M;
-        config.observation_kind = kind;
-        config.rgb_coordinates = true;
-        config.loss_scales.reconstruction = 0.0;
-        config.loss_scales.future_prediction = 500.0;
-        config.cdp_centered = true;
-        assert!(config.check().is_ok());
-        assert_eq!(config.observation_dim(), 3 * side * side);
-        let mut graph = Graph::new();
-        let encoder = Encoder::new(&mut graph, &config);
-        let count: usize = graph
-            .nodes()
-            .iter()
-            .filter(|node| matches!(node.op, meganeura::graph::Op::Parameter { .. }))
-            .map(|node| node.ty.num_elements())
-            .sum();
-        assert_eq!(count, 220_416 + 2 * 25 * 32);
-        let pixels = graph.input("pixels", &config.observation_shape(2));
-        let output = encoder.forward(&mut graph, pixels, 2);
-        assert_eq!(
-            graph.node(output).ty.shape,
-            [2, config.encoded_observation_dim()]
-        );
-        let world = crate::dreamer::world::build_training_graph(&config, 4);
-        assert!(meganeura::autodiff::differentiate(&world).nodes().len() > world.nodes().len());
-    }
-}
-
-#[test]
-fn rgb_frame_pair_graph_preserves_latent_width_and_adds_first_layer_weights() {
-    for (kind, side) in [
-        (ObservationKind::Rgb32, 32),
-        (ObservationKind::Rgb48, 48),
-        (ObservationKind::Rgb64, 64),
-    ] {
-        let mut config = DreamerConfig::tiny(18);
-        config.model_size = crate::ModelSize::Size12M;
-        config.observation_kind = kind;
-        config.rgb_frame_pair = true;
-        config.loss_scales.reconstruction = 0.0;
-        config.loss_scales.future_prediction = 500.0;
-        assert!(config.check().is_ok());
-        let mut graph = Graph::new();
-        let encoder = Encoder::new(&mut graph, &config);
-        let parameters = graph
-            .nodes()
-            .iter()
-            .filter(|node| matches!(node.op, meganeura::graph::Op::Parameter { .. }));
-        assert_eq!(
-            parameters.map(|node| node.ty.num_elements()).sum::<usize>(),
-            220_416 + 3 * 25 * 32
-        );
-        let pixels = graph.input("pixels", &[2, 6 * side * side]);
-        let output = encoder.forward(&mut graph, pixels, 2);
-        assert_eq!(
-            graph.node(output).ty.shape,
-            [2, config.encoded_observation_dim()]
-        );
-        let square = graph.mul(output, output);
-        let loss = graph.mean_all(square);
-        graph.set_outputs(vec![loss]);
-        let derivatives = meganeura::autodiff::differentiate(&graph);
-        assert!(derivatives.nodes().len() > graph.nodes().len());
-        let world = crate::dreamer::world::build_training_graph(&config, 4);
-        let derivatives = meganeura::autodiff::differentiate(&world);
-        assert!(derivatives.nodes().len() > world.nodes().len());
-    }
+    check_encoder_at_side(ObservationKind::Rgb96);
 }
 
 #[test]
@@ -620,4 +345,83 @@ fn rgb_pair_matches_upstream_values_and_gradients() {
         check_device(&session);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn check_encoder_at_side(kind: ObservationKind) {
+    let mut config = DreamerConfig::tiny(3);
+    config.observation_kind = kind;
+    let side = config.observation_grid();
+    let mut graph = Graph::new();
+    let encoder = Encoder::new(&mut graph, &config);
+    let input = graph.input("pixels", &[2, config.observation_dim()]);
+    let output = encoder.forward(&mut graph, input, 2);
+    let squared = graph.mul(output, output);
+    let loss = graph.mean_all(squared);
+    graph.set_outputs(vec![loss, output]);
+    let gpu = Arc::new(crate::init_gpu_context().unwrap());
+    let mut session = build_session(&graph, &gpu, meganeura::Mode::Training, false);
+    initialize_d3(&mut session, &graph, 103);
+    check_device(&session);
+    let names = session
+        .param_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut parameters = HashMap::new();
+    for name in names {
+        let mut values = vec![0.0; session.param_size(&name).unwrap()];
+        session.read_param(&name, &mut values);
+        parameters.insert(name, values);
+    }
+    let pixels = (0..2 * config.observation_dim())
+        .map(|i| ((i * 37 + i / 43) % 256) as f32 / 255.0 - 0.5)
+        .collect::<Vec<_>>();
+    session.set_input("pixels", &pixels);
+    session.step();
+    session.wait();
+    let reference_pixels = pixels.clone();
+    let expected = reference_at_side(&reference_pixels, &parameters, side);
+    assert_eq!(expected.len(), 2 * config.encoded_observation_dim());
+    let mut actual = vec![0.0; expected.len()];
+    session.read_output_by_index(1, &mut actual);
+    for (&a, &b) in actual.iter().zip(&expected) {
+        assert!((f64::from(a) - b).abs() < 3e-4, "{a} != {b}");
+    }
+    let scalar_loss = |p: &HashMap<String, Vec<f32>>| {
+        let values = reference_at_side(&reference_pixels, p, side);
+        values.iter().map(|x| x * x).sum::<f64>() / values.len() as f64
+    };
+    assert!((f64::from(session.read_loss()) - scalar_loss(&parameters)).abs() < 3e-4);
+    let checks = [
+        "cnn0.weight",
+        "cnn1.bias",
+        "cnn2.norm.weight",
+        "cnn3.weight",
+    ];
+    for suffix in checks {
+        let name = format!("world.representation.encoder.{suffix}");
+        let mut gradient = vec![0.0; parameters[&name].len()];
+        session.read_param_grad(&name, &mut gradient);
+        let lane = (0..gradient.len())
+            .max_by(|&a, &b| gradient[a].abs().total_cmp(&gradient[b].abs()))
+            .unwrap();
+        assert!(gradient[lane].is_finite() && gradient[lane].abs() > 1e-6);
+        let original = parameters[&name][lane];
+        // RGB96 crosses max-pool boundaries at 1e-4; 1e-5 and 1e-6 converge
+        // without changing winners in the independent reference.
+        let step = if side == 96 { 1e-5 } else { 1e-4 };
+        parameters.get_mut(&name).unwrap()[lane] = original + step;
+        let plus = scalar_loss(&parameters);
+        let high = parameters[&name][lane];
+        parameters.get_mut(&name).unwrap()[lane] = original - step;
+        let minus = scalar_loss(&parameters);
+        let low = parameters[&name][lane];
+        parameters.get_mut(&name).unwrap()[lane] = original;
+        let expected = (plus - minus) / f64::from(high - low);
+        assert!(
+            (f64::from(gradient[lane]) - expected).abs() < 3e-4 + expected.abs() * 0.003,
+            "{name}: {} != {expected}",
+            gradient[lane]
+        );
+    }
 }

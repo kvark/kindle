@@ -24,117 +24,6 @@ pub(super) fn validate_streams(streams: &[usize], count: usize, items: usize) ->
 
 #[pymethods]
 impl PyVectorAgent {
-    #[classattr]
-    const SUPPORTS_ACTOR_DYNAMICS: bool = true;
-    #[classattr]
-    const SUPPORTS_ACTOR_EXPECTED_VALUE: bool = true;
-    #[classattr]
-    const SUPPORTS_ACTOR_HIDDEN_UNITS: bool = true;
-    #[classattr]
-    const SUPPORTS_ACTOR_RESIDUAL: bool = true;
-    #[classattr]
-    const SUPPORTS_LATENT_SHAPE: bool = true;
-
-    #[classattr]
-    const SUPPORTS_COMPLETED_RETURN_ACTOR: bool = true;
-
-    #[classattr]
-    const SUPPORTS_COMPLETED_REPLAY_VALUE: bool = true;
-
-    #[classattr]
-    const SUPPORTS_CONSERVATIVE_RETURN_ACTOR: bool = true;
-
-    #[classattr]
-    const SUPPORTS_ACTOR_RETURN_BOUNDARIES: bool = true;
-
-    #[classattr]
-    const SUPPORTS_EXPERT_WORLD_GRADIENT: bool = true;
-
-    #[classattr]
-    const SUPPORTS_EXPERT_IMITATION_DECAY: bool = true;
-
-    #[classattr]
-    const SUPPORTS_ACTOR_ONLY_IMITATION_DECAY: bool = true;
-
-    #[classattr]
-    const SUPPORTS_OPEN_LOOP_SUPERVISION: bool = true;
-
-    #[classattr]
-    const SUPPORTS_COLOR_CENTROID_SUPERVISION: bool = true;
-
-    #[classattr]
-    const SUPPORTS_REPLAY_VALUE_BOOTSTRAP: bool = true;
-
-    #[classattr]
-    const SUPPORTS_REPLAY_CONTEXT: bool = true;
-
-    #[classattr]
-    const SUPPORTS_TERMINAL_REPLAY: bool = true;
-
-    #[classattr]
-    const SUPPORTS_TERMINAL_CONTINUATION_WEIGHT: bool = true;
-    #[classattr]
-    const SUPPORTS_PRIOR_CONTINUATION: bool = true;
-    #[classattr]
-    const SUPPORTS_PRIOR_REWARD: bool = true;
-
-    #[classattr]
-    const SUPPORTS_RGB_CROP: bool = true;
-
-    #[classattr]
-    const SUPPORTS_RGB_FRAME_PAIR: bool = true;
-
-    #[classattr]
-    const SUPPORTS_RGB_COORDINATES: bool = true;
-
-    #[classattr]
-    const SUPPORTS_RGB_STRIDE2: bool = true;
-
-    #[classattr]
-    const SUPPORTS_RGB96: bool = true;
-
-    #[classattr]
-    const SUPPORTS_RGB160: bool = true;
-
-    /// `rgb_encoder_stage5`: a fifth halving stage in the learned RGB encoder.
-    #[classattr]
-    const SUPPORTS_RGB_ENCODER_STAGE5: bool = true;
-
-    /// `replay_compact_rgb`: device-replay observations kept as one byte per value.
-    #[classattr]
-    const SUPPORTS_REPLAY_COMPACT_RGB: bool = true;
-
-    /// `world_pixel_loss = cross_entropy` for the CDP auxiliary decoder, also with a crop.
-    #[classattr]
-    const SUPPORTS_PIXEL_CROSS_ENTROPY: bool = true;
-
-    /// `world_pixel_stride`: the CDP auxiliary decoder decodes every n-th step of the window.
-    #[classattr]
-    const SUPPORTS_PIXEL_STRIDE: bool = true;
-
-    /// `encoder_freeze_update`: the encoder's learning rate is zero from that learner step.
-    #[classattr]
-    const SUPPORTS_ENCODER_FREEZE: bool = true;
-
-    /// `learning_rate_drop_update` / `learning_rate_drop_factor`: every learning rate is
-    /// multiplied by the factor from that learner step.
-    #[classattr]
-    const SUPPORTS_LEARNING_RATE_DROP: bool = true;
-
-    /// `actor_entropy_drop_update` / `actor_entropy_drop_factor`: the actor's entropy
-    /// coefficient is multiplied by the factor from that learner step.
-    #[classattr]
-    const SUPPORTS_ACTOR_ENTROPY_DROP: bool = true;
-
-    /// `acting_drop_update` with `acting_temperature` and `acting_unimix`,
-    /// and `set_action_unimix_for_evaluation`.
-    #[classattr]
-    const SUPPORTS_ACTING_DROP: bool = true;
-
-    /// `cdp_scale_floor`: centered CDP with every dimension scaled by its batch deviation.
-    #[classattr]
-    const SUPPORTS_CDP_SCALE_FLOOR: bool = true;
-
     #[classmethod]
     fn learned_rgb(
         _class: &Bound<'_, PyType>,
@@ -205,12 +94,6 @@ impl PyVectorAgent {
         Ok(Self { inner })
     }
 
-    fn use_greedy_posterior_for_evaluation(&mut self) -> PyResult<()> {
-        self.inner
-            .use_greedy_posterior_for_evaluation()
-            .map_err(PyValueError::new_err)
-    }
-
     fn set_action_temperature_for_evaluation(&mut self, temperature: f32) -> PyResult<()> {
         self.inner
             .set_action_temperature_for_evaluation(temperature)
@@ -220,12 +103,6 @@ impl PyVectorAgent {
     fn set_action_unimix_for_evaluation(&mut self, unimix: f32) -> PyResult<()> {
         self.inner
             .set_action_unimix_for_evaluation(unimix)
-            .map_err(PyValueError::new_err)
-    }
-
-    fn set_actor_posterior_samples_for_evaluation(&mut self, samples: usize) -> PyResult<()> {
-        self.inner
-            .set_actor_posterior_samples_for_evaluation(samples)
             .map_err(PyValueError::new_err)
     }
 
@@ -244,36 +121,17 @@ impl PyVectorAgent {
         Ok(())
     }
 
-    #[pyo3(signature = (greedy = false, action_overrides = None, *, expert_actions = None, expert_labels = None))]
+    #[pyo3(signature = (greedy = false, action_overrides = None))]
     fn act(
         &mut self,
         greedy: bool,
         action_overrides: Option<Vec<Option<usize>>>,
-        expert_actions: Option<Vec<Option<usize>>>,
-        expert_labels: Option<Vec<Option<usize>>>,
     ) -> PyResult<Vec<usize>> {
         let mode = if greedy {
             ActionMode::Greedy
         } else {
             ActionMode::Sample
         };
-        if let Some(actions) = expert_actions {
-            if action_overrides.is_some() || expert_labels.is_some() {
-                return Err(PyValueError::new_err(
-                    "expert actions are mutually exclusive with ordinary overrides and passive labels",
-                ));
-            }
-            return self
-                .inner
-                .act_with_expert_actions(mode, &actions)
-                .map_err(PyValueError::new_err);
-        }
-        if let Some(labels) = expert_labels {
-            return self
-                .inner
-                .act_with_expert_labels(mode, &labels, action_overrides.as_deref())
-                .map_err(PyValueError::new_err);
-        }
         match action_overrides {
             Some(actions) => self
                 .inner
@@ -298,7 +156,6 @@ impl PyVectorAgent {
             .map_err(PyValueError::new_err)
     }
 
-    #[pyo3(signature = (streams, frames, rewards, terminated, truncated, *, actor_boundaries = None))]
     fn observe(
         &mut self,
         streams: Vec<usize>,
@@ -306,7 +163,6 @@ impl PyVectorAgent {
         rewards: Vec<f32>,
         terminated: Vec<bool>,
         truncated: Vec<bool>,
-        actor_boundaries: Option<Vec<bool>>,
     ) -> PyResult<Vec<(f32, f32)>> {
         validate_streams(&streams, self.inner.stream_count(), frames.len())?;
         let count = frames.len();
@@ -317,18 +173,6 @@ impl PyVectorAgent {
         }
         if !rewards.iter().all(|r| r.is_finite()) {
             return Err(PyValueError::new_err("rewards must be finite"));
-        }
-        if let Some(boundaries) = &actor_boundaries {
-            if !self.inner.config().replay_actor_auxiliary_boundaries {
-                return Err(PyValueError::new_err(
-                    "auxiliary actor boundaries are not enabled",
-                ));
-            }
-            if boundaries.len() != count || rewards.iter().any(|&reward| reward < 0.0) {
-                return Err(PyValueError::new_err(
-                    "actor boundaries require one boolean per arrival and nonnegative rewards",
-                ));
-            }
         }
         let transitions = streams
             .into_iter()
@@ -349,14 +193,9 @@ impl PyVectorAgent {
                 ))
             })
             .collect::<PyResult<Vec<_>>>()?;
-        let stored = match actor_boundaries {
-            Some(boundaries) => self
-                .inner
-                .observe_with_actor_boundaries(&transitions, &boundaries)
-                .map_err(PyValueError::new_err)?,
-            None => self.inner.observe(&transitions),
-        };
-        Ok(stored
+        Ok(self
+            .inner
+            .observe(&transitions)
             .into_iter()
             .map(|r| (r.extrinsic, r.intrinsic))
             .collect())
@@ -369,9 +208,6 @@ impl PyVectorAgent {
         py: Python<'py>,
         maximum_updates: usize,
     ) -> PyResult<Bound<'py, PyAny>> {
-        if self.inner.posterior_mode() == ActionMode::Greedy {
-            return Err(PyValueError::new_err("greedy posterior is evaluation only"));
-        }
         if self.inner.action_temperature().is_some() {
             return Err(PyValueError::new_err(
                 "action temperature is evaluation only",
@@ -379,11 +215,6 @@ impl PyVectorAgent {
         }
         if self.inner.action_unimix().is_some() {
             return Err(PyValueError::new_err("action unimix is evaluation only"));
-        }
-        if self.inner.actor_posterior_samples().is_some() {
-            return Err(PyValueError::new_err(
-                "actor posterior averaging is evaluation only",
-            ));
         }
         reports_to_python(py, &self.inner.learn_scheduled(maximum_updates))
     }
