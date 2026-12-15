@@ -606,8 +606,6 @@ def main() -> None:
         "native_extension_sha256": native_sha256,
         "checkpoint_sha256": checkpoint_hashes,
         "encoder_sha256": sha256_file(args.encoder_checkpoint),
-        "encoder_weights_source": ("restored world checkpoint" if agent.config.get("video_encoder")
-                                   else "supplied encoder checkpoint"),
         "script_sha256": sha256_file(__file__),
         "reward_probe_sha256": sha256_file(
             Path(kindle.__file__).with_name("_reward_probe.py")

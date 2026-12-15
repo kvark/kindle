@@ -21,7 +21,7 @@ learning and cross-game transfer, not the other way around.
 
 Current priority is **centered CDP learning on five Atari games**, using a
 jointly learned RGB CNN and latent prediction instead of pixel reconstruction.
-Training uses eight batched environments and the qualified12M/BF16 runtime.
+Training uses eight batched environments, the 12M model and Auto precision.
 Pong and aided Freeway are reliable at intermediate gates; Breakout and Qbert
 remain weaker. Full five-game mastery and a matched CDP/RGB advantage remain open.
 
@@ -43,7 +43,7 @@ five Atari games. Historical Freeway aids differ from the current fixed5%/
 
 The current CDP path uses the learned CNN with centered latent prediction and
 no RGB decoder. The RGB and Tiny paths below remain comparison controls; their
-older default recipes are not the current12M/BF16 training recipe.
+older default recipes are not the current 12M training recipe.
 
 The learned-RGB path uses Dreamer's multiscale CNN and posterior pixel decoder.
 The causal-JEPA path instead predicts frozen visual features from the deterministic

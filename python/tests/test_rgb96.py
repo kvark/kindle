@@ -10,31 +10,13 @@ from kindle._vector_audit import audit
 from test_vector import fixture_events, write_log
 
 
-@pytest.mark.parametrize('restore', [False, True])
-def test_rgb96_rejects_old_native_before_environment(monkeypatch, tmp_path, capsys, restore):
-    monkeypatch.setattr(kindle, 'VectorAgent', SimpleNamespace())
-    monkeypatch.setattr(atari_vector.gym, 'make', lambda *_, **__: pytest.fail('environment must not start'))
-    args = ['--image-size', '96']
-    if restore:
-        checkpoint = tmp_path / 'checkpoint'
-        checkpoint.mkdir()
-        (checkpoint / 'metadata.json').write_text(json.dumps(dict(config=dict(observation_kind='rgb96'))))
-        args = ['--evaluate', '--restore', str(checkpoint), '--observation-size', 'native']
-    output = tmp_path / 'never.jsonl'
-    monkeypatch.setattr(sys, 'argv', ['atari_vector.py', '--output', str(output), *args])
-    with pytest.raises(SystemExit) as error:
-        atari_vector.main()
-    assert error.value.code == 2 and not output.exists()
-    assert 'requires native RGB96 support' in capsys.readouterr().err
-
-
 @pytest.mark.parametrize('args,message', [
     (['--restore', 'unused'], 'training overrides'),
     (['--encoder-checkpoint', 'unused'], 'image-size requires the learned'),
     (['--observation-size', '64'], 'native'),
 ])
 def test_rgb96_rejects_geometry_overrides_and_double_resize(monkeypatch, tmp_path, capsys, args, message):
-    monkeypatch.setattr(kindle, 'VectorAgent', SimpleNamespace(SUPPORTS_RGB96=True))
+    monkeypatch.setattr(kindle, 'VectorAgent', SimpleNamespace())
     monkeypatch.setattr(atari_vector.gym, 'make', lambda *_, **__: pytest.fail('environment must not start'))
     output = tmp_path / 'never.jsonl'
     monkeypatch.setattr(sys, 'argv', ['atari_vector.py', '--output', str(output), '--image-size', '96', *args])
@@ -55,7 +37,7 @@ def test_rgb96_changes_only_geometry_and_preserves_default(monkeypatch, tmp_path
         configs.append(copy.deepcopy(config))
         raise RuntimeError('config inspected before GPU')
 
-    monkeypatch.setattr(kindle, 'VectorAgent', SimpleNamespace(learned_rgb=construct, SUPPORTS_RGB96=True))
+    monkeypatch.setattr(kindle, 'VectorAgent', SimpleNamespace(learned_rgb=construct))
     for enabled in (False, True):
         monkeypatch.setattr(sys, 'argv', ['atari_vector.py', '--output', str(tmp_path / f'{enabled}.jsonl'),
             *(['--cdp', '--cdp-centered'] if cdp else []), *(['--image-size', '96'] if enabled else [])])
@@ -83,7 +65,7 @@ def test_rgb96_restore_uses_checkpoint_without_fresh_geometry(monkeypatch, tmp_p
         assert json.loads((checkpoint / 'metadata.json').read_text())['config']['observation_kind'] == 'rgb96'
         raise RuntimeError('restore inspected before GPU')
 
-    monkeypatch.setattr(kindle, 'VectorAgent', SimpleNamespace(restore_rgb=restore, SUPPORTS_RGB96=True))
+    monkeypatch.setattr(kindle, 'VectorAgent', SimpleNamespace(restore_rgb=restore))
     monkeypatch.setattr(sys, 'argv', ['atari_vector.py', '--output', str(tmp_path / 'restore.jsonl'),
         '--evaluate', '--restore', str(checkpoint), '--observation-size', 'native', '--num-envs', '8'])
     with pytest.raises(RuntimeError, match='restore inspected before GPU'):

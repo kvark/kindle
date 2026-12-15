@@ -318,7 +318,6 @@ def test_current_probe_preserves_native_pixels_sticky_actions_and_checks_budget(
     log = Path(sys.argv[sys.argv.index("--recorded-run") + 1])
     rows = recorded_rows()
     rows[0].update(protocol="kindle-vector-v2", observation_size="native", sticky_actions=.25)
-    rows[0]["config"]["video_encoder"] = "joint"
     agent.config = rows[0]["config"]
     write_rows(log, rows)
     agent.gpu_device = dict(device_name="test GPU", is_software_emulated=False)
@@ -334,7 +333,6 @@ def test_current_probe_preserves_native_pixels_sticky_actions_and_checks_budget(
     assert seen["wrapper"]["screen_size"] is None
     assert result["protocol"] == "kindle-world-probe-v3"
     assert result["observation_size"] == "native" and result["sticky_actions"] == .25
-    assert result["encoder_weights_source"] == "restored world checkpoint"
     assert result["sampled_gpu_budget"] == dict(samples=6, minimum_headroom_bytes=3*1024**3, maximum_usage_bytes=1024**3)
     assert result["target_feature_spread"]["mean_coordinate_std"] == pytest.approx(np.sqrt(.5))
 

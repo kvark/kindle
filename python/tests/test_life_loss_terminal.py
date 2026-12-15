@@ -2,20 +2,76 @@
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
+import gymnasium as gym
 import kindle
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1] / 'examples'))
 import atari_vector
+from atari import DreamerAtariPreprocessing
+from kindle._life_loss import LifeLossMonitor
 from kindle._vector_audit import audit
-from test_replay_actor import command
-from test_return_boundaries import RawEnvironment
 
 
-@pytest.mark.parametrize('extra', [['--evaluate'], ['--restore', 'unused'],
-    ['--replay-actor-scale', '100', '--disagreement-scale', '1', '--replay-actor-observed-lower-bound',
-     '--breakout-return-life-boundaries']])
+def command(tmp_path, extra):
+    return ['atari_vector.py', 'ALE/Breakout-v5', '--output', str(tmp_path/'run.jsonl'), *extra]
+
+
+class RawEnvironment(gym.Env):
+    action_space = gym.spaces.Discrete(18)
+    observation_space = gym.spaces.Box(0, 255, (210, 160, 3), dtype=np.uint8)
+
+    def __init__(self):
+        self.ale = SimpleNamespace(lives=lambda: self.life_count)
+        self.closed = False
+
+    def get_action_meanings(self):
+        return ['NOOP', 'FIRE'] + [str(i) for i in range(2, 18)]
+
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        self.frame = 0
+        self.life_count = 3
+        return np.zeros((210, 160, 3), dtype=np.uint8), {'reset': True}
+
+    def step(self, action):
+        self.frame += 1
+        if self.frame in (1, 6): self.life_count -= 1
+        if self.frame == 2: self.life_count += 1
+        return np.full((210, 160, 3), self.frame, dtype=np.uint8), 1., self.frame == 8, False, {'action': action}
+
+    def close(self):
+        self.closed = True
+
+
+def test_raw_monitor_preserves_pooling_rewards_flags_and_counts_losses():
+    monitored = LifeLossMonitor(RawEnvironment())
+    wrapped = DreamerAtariPreprocessing(monitored, noop_max=0, screen_size=None)
+    control = DreamerAtariPreprocessing(RawEnvironment(), noop_max=0, screen_size=None)
+    np.testing.assert_array_equal(wrapped.reset(seed=7)[0], control.reset(seed=7)[0])
+    for expected in (1, 1):  # The first action's loss is not hidden by the gain that follows it.
+        actual, reference = wrapped.step(3), control.step(3)
+        np.testing.assert_array_equal(actual[0], reference[0])
+        assert actual[1:] == reference[1:]
+        assert monitored.take_losses() == expected
+        assert monitored.take_losses() == 0
+    assert wrapped.executed_action_frames == control.executed_action_frames == 8
+    wrapped.reset()
+    assert monitored.take_losses() == 0
+    monitored.env.life_count = 2
+    monitored.env.frame = 1
+    monitored.step(0)  # A gain alone is not a loss.
+    assert monitored.take_losses() == 0
+    monitored.env.frame = 0
+    monitored.step(0)
+    monitored.reset()
+    assert monitored.take_losses() == 0
+
+
+@pytest.mark.parametrize('extra', [['--evaluate'], ['--restore', 'unused']])
 def test_invalid_life_terminal_options_fail_before_environment(monkeypatch, tmp_path, capsys, extra):
     monkeypatch.setattr(atari_vector.gym, 'make', lambda *a, **kw: pytest.fail('environment constructed'))
     monkeypatch.setattr(sys, 'argv', command(tmp_path, ['--life-loss-terminal', *extra]))
@@ -77,7 +133,6 @@ def test_life_terminals_reach_only_the_stored_stream(monkeypatch, tmp_path, enab
     assert rows[-1]['episode_counts'] == [1, 1] and rows[-1]['total_rewards'] == [12., 12.]
     assert [row['streams'] for row in rows if row['event'] == 'reset'] == [[0, 1]]
     assert (rows[0].get('life_loss_terminal_kind') == atari_vector.LIFE_TERMINAL_KIND) == enabled
-    assert 'actor_return_boundary_kind' not in rows[0]
     if enabled:
         assert [stored[0] for stored in observed] == [[True] * 2] * 3
         assert [row['life_terminals'] for row in transitions] == [[True] * 2, [False] * 2, [True] * 2]

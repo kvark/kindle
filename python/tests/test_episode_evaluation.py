@@ -25,9 +25,7 @@ def frozen_run(monkeypatch, tmp_path, request):
     export_checkpoint = False
     all_timeouts = terminal_timeout = False
     exports = []
-    greedy_posterior = False
     action_temperature = None
-    actor_posterior_samples = None
 
     class Environment:
         action_space = SimpleNamespace(n=2)
@@ -83,28 +81,15 @@ def frozen_run(monkeypatch, tmp_path, request):
             instance.config['loss_scales'].update(reconstruction=1.0, future_prediction=0.0)
             return instance
 
-        posterior_selected = False
         temperature_selected = None
-        actor_samples_selected = None
-
-        def use_greedy_posterior_for_evaluation(self):
-            assert self.replay_len == 0, 'posterior mode must precede first observation'
-            self.posterior_selected = True
 
         def set_action_temperature_for_evaluation(self, value):
             assert self.replay_len == 0, 'temperature must precede first observation'
             assert value == action_temperature
             self.temperature_selected = value
 
-        def set_actor_posterior_samples_for_evaluation(self, value):
-            assert self.replay_len == 0, 'actor samples must precede first observation'
-            assert value == actor_posterior_samples
-            self.actor_samples_selected = value
-
         def begin_episodes(self, ids, frames):
-            assert self.posterior_selected == greedy_posterior
             assert self.temperature_selected == action_temperature
-            assert self.actor_samples_selected == actor_posterior_samples
             self.replay_len += len(ids)
 
         def act(self, *, greedy):
@@ -136,14 +121,10 @@ def frozen_run(monkeypatch, tmp_path, request):
     monkeypatch.setattr(kindle, 'VectorAgent', Agent)
 
     def run(target=2, cap=100, interrupted=False, memory=False, export=False,
-            timeouts_forever=False, both_flags=False, posterior=False, temperature=None,
-            actor_samples=None):
-        nonlocal interrupt, export_checkpoint, all_timeouts, terminal_timeout, greedy_posterior
-        nonlocal action_temperature, actor_posterior_samples
+            timeouts_forever=False, both_flags=False, temperature=None):
+        nonlocal interrupt, export_checkpoint, all_timeouts, terminal_timeout, action_temperature
         interrupt = interrupted
-        greedy_posterior = posterior
         action_temperature = temperature
-        actor_posterior_samples = actor_samples
         export_checkpoint = export
         all_timeouts, terminal_timeout = timeouts_forever, both_flags
         output = tmp_path / f'vector-{target}-{cap}.jsonl'
@@ -153,12 +134,8 @@ def frozen_run(monkeypatch, tmp_path, request):
                 *(['--encoder-checkpoint', 'unused'] if request.param == 'tiny' else [])]
         if target is not None:
             args += ['--episodes-per-env', str(target)]
-        if posterior:
-            args += ['--greedy-posterior']
         if temperature is not None:
             args += ['--action-temperature', str(temperature)]
-        if actor_samples is not None:
-            args += ['--actor-posterior-samples', str(actor_samples)]
         if memory:
             args += ['--min-gpu-budget-headroom-mib', '2048']
         if export:
@@ -193,28 +170,6 @@ def test_action_temperature_preserves_frozen_audit(frozen_run, temperature):
 ])
 def test_action_temperature_audit_rejects_invalid_or_training_use(frozen_run, mutate, message):
     path, rows = frozen_run(temperature=0.5)
-    mutate(rows[0])
-    path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
-    with pytest.raises(ValueError, match=message):
-        audit(path)
-
-
-@pytest.mark.parametrize('posterior', [False, True])
-def test_posterior_mode_is_independent_of_actions_and_preserves_frozen_audit(frozen_run, posterior):
-    path, rows = frozen_run(posterior=posterior)
-    assert rows[0]['mode'] == 'evaluate_sample'
-    assert rows[0].get('posterior_mode', 'sample') == ('greedy' if posterior else 'sample')
-    assert ('posterior_mode' in rows[0]) == posterior
-    assert audit(path)['updates'] == 0
-
-
-@pytest.mark.parametrize('mutate, message', [
-    (lambda header: header.update(posterior_mode='mean'), 'unknown posterior mode'),
-    (lambda header: header.update(mode='train'), 'greedy posterior requires frozen restore'),
-    (lambda header: header.update(restored_checkpoint=None), 'greedy posterior requires frozen restore'),
-])
-def test_greedy_posterior_audit_rejects_undeclared_or_training_use(frozen_run, mutate, message):
-    path, rows = frozen_run(posterior=True)
     mutate(rows[0])
     path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
     with pytest.raises(ValueError, match=message):
