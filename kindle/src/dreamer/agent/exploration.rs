@@ -231,13 +231,15 @@ fn tiny_disagreement_targets_are_aligned_and_create_advantages() {
         .read_output_by_index(world::IMAGINATION_CONTINUATION, &mut continuation);
     let mut returns = vec![0.0; imagined_rows];
     let mut encoded = vec![0.0; config.value_bins];
+    let discount = config.continuation_discount();
     for start in 0..rows {
         // Reward/value heads are zero at initialization. Independently expand
         // the return recurrence to catch a one-step shift of the action bonus.
         let mut next = 0.0;
         for time in (0..horizon).rev() {
             let row = time * rows + start;
-            next = imagined[row] + continuation[(time + 1) * rows + start] * config.lambda * next;
+            next = imagined[row]
+                + continuation[(time + 1) * rows + start] * discount * config.lambda * next;
             returns[row] = next;
             core.bins.encode(next, &mut encoded);
             assert!(
@@ -253,7 +255,7 @@ fn tiny_disagreement_targets_are_aligned_and_create_advantages() {
         let mut weight = 1.0;
         for time in 0..horizon {
             let row = time * rows + start;
-            weight *= continuation[row];
+            weight *= continuation[row] * discount;
             for action in 0..config.action_count {
                 let index = row * config.action_count + action;
                 let expected = actions[index] * weight * returns[row] / targets.return_scale;

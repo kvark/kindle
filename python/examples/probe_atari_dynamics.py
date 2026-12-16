@@ -512,7 +512,7 @@ def main() -> None:
             target_observation = np.asarray(agent.visual_observation, dtype=np.float64)
             feature_spread.record(target_observation)
             posterior_reward = float(agent.posterior_reward_prediction())
-            continuation_target = 0.0 if terminated else discount
+            continuation_target = 0.0 if terminated else 1.0
             for (
                 offset,
                 predicted_reward,
@@ -541,7 +541,7 @@ def main() -> None:
                     predicted_continuation - continuation_target
                 ) ** 2
                 continue_baseline_mse_sum[offset] += (
-                    discount - continuation_target
+                    1.0 - continuation_target
                 ) ** 2
                 terminal_count[offset] += int(terminated)
                 truncated_count[offset] += int(truncated)
@@ -666,7 +666,7 @@ def main() -> None:
         "reward_calibration_by_horizon": [
             horizon_reward_summary(probe) for probe in reward_probes
         ],
-        "continuation_target": "0 for terminated, otherwise f32(1 - 1 / config.horizon); truncation is not terminal",
+        "continuation_target": "0 for terminated, otherwise 1 (binary Bernoulli); discount 1 - 1 / config.horizon applies in imagination",
         "continuation_mse_by_horizon": [
             checked_mean(total, count)
             for total, count in zip(continuation_mse_sum, sample_count)

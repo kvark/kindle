@@ -26,7 +26,16 @@ INVALID_CASES = [
                         (["--evaluate", "--greedy"], "requires fresh training"))],
     *[([ "--restore", "unused", f"{flag}={val}"], "training overrides")
       for flag, val in (("--discount-horizon", "100"), ("--dynamics-scale", "3"),
-                        ("--representation-scale", ".01"), ("--latent-unimix", ".001"))],
+                        ("--representation-scale", ".01"), ("--latent-unimix", ".001"),
+                        ("--policy-ema-rate", "0.002"))],
+    (["--cdp-spatial"], "cdp-spatial requires --cdp"),
+    (["--cdp", "--cdp-vicreg-variance", "-1"], "finite and non-negative"),
+    (["--cdp", "--cdp-vicreg-covariance", "nan"], "finite and non-negative"),
+    (["--cdp-vicreg-variance", "1"], "CDP VICReg regularization requires --cdp"),
+    (["--policy-ema-rate", "0"], "policy-ema-rate must be finite and in (0, 0.5)"),
+    (["--policy-ema-rate", "0.5"], "policy-ema-rate must be finite and in (0, 0.5)"),
+    (["--evaluate", "--policy-ema-rate", "0.01"], "requires fresh training"),
+    (["--cdp", "--encoder-freeze-update", "-1"], "non-negative update"),
 ]
 
 
@@ -87,3 +96,30 @@ def test_vector_override_changes_only_requested_field(monkeypatch, tmp_path, cdp
             assert 0 < gamma < 1
         set_val(config, default_val)
         assert config == default
+
+
+def test_live_learning_cdp_and_policy_ema_flags(monkeypatch, tmp_path):
+    env = SimpleNamespace(action_space=SimpleNamespace(n=18), reset=lambda **_: (None, {}), close=lambda: None)
+    monkeypatch.setattr(atari_vector.gym, "make", lambda *_, **__: env)
+    monkeypatch.setattr(atari_vector, "DreamerAtariPreprocessing", lambda e, **_: e)
+    configs = []
+
+    def construct(_streams, config):
+        configs.append(copy.deepcopy(config))
+        raise RuntimeError("config checked before GPU")
+
+    monkeypatch.setattr(kindle, "VectorAgent", SimpleNamespace(learned_rgb=construct))
+    monkeypatch.setattr(sys, "argv", [
+        "atari_vector.py", "--output", str(tmp_path / "live.jsonl"),
+        "--cdp", "--cdp-centered", "--cdp-spatial",
+        "--cdp-vicreg-variance", "25", "--cdp-vicreg-covariance", "1",
+        "--policy-ema-rate", "0.002", "--encoder-freeze-update", "0",
+    ])
+    with pytest.raises(RuntimeError, match="config checked before GPU"):
+        atari_vector.main()
+    cfg = configs[0]
+    assert cfg["cdp_spatial"] is True
+    assert cfg["cdp_vicreg_variance_scale"] == 25.0
+    assert cfg["cdp_vicreg_covariance_scale"] == 1.0
+    assert cfg["policy_ema_rate"] == 0.002
+    assert cfg["encoder_freeze_update"] == 0

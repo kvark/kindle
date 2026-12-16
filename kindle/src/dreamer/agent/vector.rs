@@ -115,7 +115,11 @@ impl VectorCore {
             false,
         );
         share_matching(&mut learner.world_train, &mut observe, "world.");
-        share_matching(&mut learner.behavior_train, &mut policy, "behavior.actor.");
+        if config.policy_ema_rate.is_some() {
+            share_matching(&mut learner.policy_live, &mut policy, "behavior.actor.");
+        } else {
+            share_matching(&mut learner.behavior_train, &mut policy, "behavior.actor.");
+        }
         let acting = ActingGpu::new(Arc::clone(&learner.gpu), config, streams);
         let copies = DeviceCopies::new(Arc::clone(&learner.gpu));
         let size = config.network();
@@ -525,11 +529,12 @@ impl VectorCore {
         sync_matching(&self.learner.world_train, &mut self.observe, "world.");
         let world = started.elapsed().as_secs_f64();
         let started = Instant::now();
-        sync_matching(
-            &self.learner.behavior_train,
-            &mut self.policy,
-            "behavior.actor.",
-        );
+        let actor_source = if self.learner.config.policy_ema_rate.is_some() {
+            &self.learner.policy_live
+        } else {
+            &self.learner.behavior_train
+        };
+        sync_matching(actor_source, &mut self.policy, "behavior.actor.");
         let behavior = started.elapsed().as_secs_f64();
         last.timing.world_sync_seconds += world;
         last.timing.behavior_sync_seconds += behavior;

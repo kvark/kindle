@@ -122,6 +122,14 @@ def main():
                         help="fresh CDP: cosine prediction loss scale; omitted: 500")
     parser.add_argument("--cdp-centered", action="store_true",
                         help="CDP ablation: center cosine predictions/targets over the full replay batch")
+    parser.add_argument("--cdp-spatial", action="store_true",
+                        help="CDP: predict per-location spatial CNN tokens (~9x fewer params) with per-location cosine loss")
+    parser.add_argument("--cdp-vicreg-variance", type=float, default=0.0,
+                        help="CDP: VICReg variance hinge scale on live CNN tokens to prevent channel collapse")
+    parser.add_argument("--cdp-vicreg-covariance", type=float, default=0.0,
+                        help="CDP: VICReg off-diagonal covariance scale on live CNN tokens to prevent rank collapse")
+    parser.add_argument("--policy-ema-rate", type=float,
+                        help="fresh training: online EMA rate in (0, 0.5) for live acting/evaluation actor weights")
     parser.add_argument("--disagreement-scale", type=float, default=0.0,
                         help="CDP exploration: current latent disagreement in imagined and replay returns; zero disables the ensemble")
     parser.add_argument("--replay-capacity", type=int, default=100000)
@@ -347,7 +355,8 @@ def main():
         "--encoder-learning-rate", "--encoder-freeze-update", "--learning-rate-drop-update",
         "--learning-rate-drop-factor", "--actor-entropy-drop-update", "--actor-entropy-drop-factor",
         "--acting-drop-update", "--acting-temperature", "--acting-unimix", "--dynamics-learning-rate",
-        "--cdp", "--cdp-centered", "--cdp-scale", "--disagreement-scale", "--training-precision",
+        "--cdp", "--cdp-centered", "--cdp-spatial", "--cdp-vicreg-variance", "--cdp-vicreg-covariance",
+        "--cdp-scale", "--disagreement-scale", "--policy-ema-rate", "--training-precision",
         "--replay-compact",
     }
     if args.restore and any(arg.split("=", 1)[0] in training_options for arg in sys.argv[1:]):
@@ -381,8 +390,8 @@ def main():
         parser.error("encoder-learning-rate requires fresh CDP")
     if args.dynamics_learning_rate is not None and not args.cdp:
         parser.error("dynamics-learning-rate requires fresh CDP")
-    if args.encoder_freeze_update is not None and (not args.cdp or args.encoder_freeze_update < 1):
-        parser.error("encoder-freeze-update requires fresh CDP and a positive update")
+    if args.encoder_freeze_update is not None and (not args.cdp or args.encoder_freeze_update < 0):
+        parser.error("encoder-freeze-update requires fresh CDP and a non-negative update")
     if args.encoder_transplant is not None:
         if (not args.cdp or args.restore or args.evaluate or args.encoder_checkpoint
                 or not (args.encoder_transplant / "world.safetensors").is_file()):
@@ -413,10 +422,10 @@ def main():
             cdp_rates["encoder_learning_rate"] = args.encoder_learning_rate
         if args.dynamics_learning_rate is not None:
             cdp_rates["dynamics_learning_rate"] = args.dynamics_learning_rate
-        if args.encoder_freeze_update is not None:
-            cdp_rates["encoder_freeze_update"] = args.encoder_freeze_update
         if not all(positive_f32(rate) for rate in cdp_rates.values()):
             parser.error("CDP learning rates must be finite and positive in F32")
+        if args.encoder_freeze_update is not None:
+            cdp_rates["encoder_freeze_update"] = args.encoder_freeze_update
         if args.learning_rate_drop_update is not None:
             cdp_rates["learning_rate_drop_update"] = args.learning_rate_drop_update
             cdp_rates["learning_rate_drop_factor"] = args.learning_rate_drop_factor
@@ -429,6 +438,20 @@ def main():
             cdp_rates["acting_unimix"] = args.acting_unimix
     if args.cdp_centered and (not args.cdp or args.world_microbatch_size not in (None, args.batch_size)):
         parser.error("centered CDP requires --cdp and full-batch world training")
+    if args.cdp_spatial and not args.cdp:
+        parser.error("cdp-spatial requires --cdp")
+    for flag, val in (("--cdp-vicreg-variance", args.cdp_vicreg_variance),
+                      ("--cdp-vicreg-covariance", args.cdp_vicreg_covariance)):
+        if not math.isfinite(val) or val < 0:
+            parser.error(f"{flag} must be finite and non-negative")
+    if (args.cdp_vicreg_variance > 0 or args.cdp_vicreg_covariance > 0) and (
+            not args.cdp or args.world_microbatch_size not in (None, args.batch_size)):
+        parser.error("CDP VICReg regularization requires --cdp and full-batch world training")
+    if args.policy_ema_rate is not None:
+        if not math.isfinite(args.policy_ema_rate) or not 0 < args.policy_ema_rate < 0.5:
+            parser.error("policy-ema-rate must be finite and in (0, 0.5)")
+        if args.evaluate:
+            parser.error("policy-ema-rate requires fresh training")
     if not math.isfinite(args.disagreement_scale) or args.disagreement_scale < 0:
         parser.error("disagreement-scale must be finite and non-negative")
     if args.disagreement_scale and not args.cdp:
@@ -522,6 +545,8 @@ def main():
             config["actor_entropy"] = args.actor_entropy
         if args.return_lambda is not None:
             config["lambda"] = args.return_lambda
+        if args.policy_ema_rate is not None:
+            config["policy_ema_rate"] = args.policy_ema_rate
         if learned_rgb:
             config["observation_kind"] = f"rgb{args.image_size or 64}"
             if args.replay_compact:
@@ -529,7 +554,9 @@ def main():
             config["loss_scales"].update(reconstruction=1.0, future_prediction=0.0)
             if args.cdp:
                 config["loss_scales"].update(reconstruction=0.0, future_prediction=args.cdp_scale if args.cdp_scale is not None else 500.0)
-                config.update(**cdp_rates, cdp_centered=args.cdp_centered)
+                config.update(**cdp_rates, cdp_centered=args.cdp_centered, cdp_spatial=args.cdp_spatial,
+                              cdp_vicreg_variance_scale=args.cdp_vicreg_variance,
+                              cdp_vicreg_covariance_scale=args.cdp_vicreg_covariance)
         else:
             config["loss_scales"].update(reconstruction=0.0, future_prediction=0.25)
         exploration = (PersistentExploration(dict(kind=EXPLORATION_KIND,

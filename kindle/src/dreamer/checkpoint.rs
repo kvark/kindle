@@ -9,21 +9,31 @@ use meganeura::{Session, data::safetensors::SafeTensorsModel};
 pub(super) const WORLD: &str = "world.safetensors";
 pub(super) const BEHAVIOR: &str = "behavior.safetensors";
 pub(super) const SLOW_VALUE: &str = "slow_value.safetensors";
+pub(super) const POLICY_EMA: &str = "policy_ema.safetensors";
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub(super) struct TensorFingerprints {
     world: String,
     behavior: String,
     slow_value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy_ema: Option<String>,
 }
 
 impl TensorFingerprints {
-    pub fn read(directory: &Path) -> io::Result<Self> {
+    pub fn read(directory: &Path, include_policy_ema: bool) -> io::Result<Self> {
         Ok(Self {
             world: crate::vision::checkpoint_sha256(&directory.join(WORLD))?,
             behavior: crate::vision::checkpoint_sha256(&directory.join(BEHAVIOR))?,
             slow_value: crate::vision::checkpoint_sha256(&directory.join(SLOW_VALUE))?,
+            policy_ema: include_policy_ema
+                .then(|| crate::vision::checkpoint_sha256(&directory.join(POLICY_EMA)))
+                .transpose()?,
         })
+    }
+
+    pub fn has_policy_ema(&self) -> bool {
+        self.policy_ema.is_some()
     }
 
     pub fn verify(&self, directory: &Path) -> io::Result<()> {
@@ -37,6 +47,15 @@ impl TensorFingerprints {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("checkpoint {name} SHA-256 mismatch; damaged or mixed save"),
+                ));
+            }
+        }
+        if let Some(expected) = &self.policy_ema {
+            let actual = crate::vision::checkpoint_sha256(&directory.join(POLICY_EMA))?;
+            if actual != *expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("checkpoint {POLICY_EMA} SHA-256 mismatch; damaged or mixed save"),
                 ));
             }
         }

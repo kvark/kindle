@@ -22,7 +22,8 @@ use rayon::prelude::*;
 use super::behavior;
 use super::checkpoint::{self, TensorFingerprints};
 use super::checkpoint::{
-    BEHAVIOR as CHECKPOINT_BEHAVIOR, SLOW_VALUE as CHECKPOINT_SLOW_VALUE, WORLD as CHECKPOINT_WORLD,
+    BEHAVIOR as CHECKPOINT_BEHAVIOR, POLICY_EMA as CHECKPOINT_POLICY_EMA,
+    SLOW_VALUE as CHECKPOINT_SLOW_VALUE, WORLD as CHECKPOINT_WORLD,
 };
 use super::config::DreamerConfig;
 use super::cpu;
@@ -76,6 +77,8 @@ struct CheckpointMetadata {
     collection_streams: usize,
     return_low: f32,
     return_high: f32,
+    #[serde(default)]
+    return_norm_steps: Option<u64>,
     #[serde(default)]
     visitation: Option<VisitationState>,
     #[serde(default)]
@@ -323,6 +326,7 @@ pub struct DreamerCore {
     readback: Readback,
     device_copies: DeviceCopies,
     uniforms_gpu: super::uniform_gpu::UniformGpu,
+    means_gpu: Option<super::categorical_gpu::CategoricalGpu>,
     config: DreamerConfig,
     perception_identity: Option<PerceptionIdentity>,
     bins: TwoHotBins,
@@ -390,10 +394,19 @@ impl DreamerCore {
             &mut core.behavior_slow,
             &checkpoint.join(CHECKPOINT_SLOW_VALUE),
         )?;
+        if core.config.policy_ema_rate.is_some() {
+            checkpoint::load_session(
+                &mut core.policy_live,
+                &checkpoint.join(CHECKPOINT_POLICY_EMA),
+            )?;
+        }
         core.learner_step = metadata.learner_step;
         core.environment_step = metadata.environment_step;
-        core.return_normalizer
-            .restore(metadata.return_low, metadata.return_high);
+        core.return_normalizer.restore(
+            metadata.return_low,
+            metadata.return_high,
+            metadata.return_norm_steps.unwrap_or(metadata.learner_step),
+        );
         if let (Some(bonus), Some(state)) = (&mut core.visitation, metadata.visitation) {
             bonus.restore(state);
         }
@@ -401,11 +414,13 @@ impl DreamerCore {
             DreamerRngs::resumed(core.config.seed, core.learner_step, core.environment_step);
         core.sync_world_inference();
         sync_matching(&core.behavior_train, &mut core.imagination, "behavior.");
-        sync_matching(
-            &core.behavior_train,
-            &mut core.policy_live,
-            "behavior.actor.",
-        );
+        if core.config.policy_ema_rate.is_none() {
+            sync_matching(
+                &core.behavior_train,
+                &mut core.policy_live,
+                "behavior.actor.",
+            );
+        }
         sync_matching(&core.behavior_train, &mut core.world_train, "behavior.");
         Ok(core)
     }
@@ -479,17 +494,30 @@ impl DreamerCore {
         }
         share_matching(&mut behavior_train, &mut imagination, "behavior.");
         sync_matching(&behavior_train, &mut behavior_slow, "behavior.value.");
-        share_matching(&mut behavior_train, &mut policy_live, "behavior.actor.");
+        if config.policy_ema_rate.is_some() {
+            sync_matching(&behavior_train, &mut policy_live, "behavior.actor.");
+        } else {
+            share_matching(&mut behavior_train, &mut policy_live, "behavior.actor.");
+        }
         share_matching(&mut behavior_train, &mut world_train, "behavior.");
         world_train.set_submission_chunks(4);
 
         let size = config.network();
+        let imagination_rows =
+            config.batch_size * config.batch_length * (config.imagination_length + 1);
+        let bins = TwoHotBins::new(config.value_bins);
+        let means_gpu = (imagination_rows <= 65_535
+            && std::env::var_os("KINDLE_CPU_MEANS").is_none())
+        .then(|| {
+            super::categorical_gpu::CategoricalGpu::new(Arc::clone(&gpu), &bins, imagination_rows)
+        });
         Self {
             readback: Readback::new(Arc::clone(&gpu)),
             device_copies: DeviceCopies::new(Arc::clone(&gpu)),
             uniforms_gpu: super::uniform_gpu::UniformGpu::new(Arc::clone(&gpu)),
+            means_gpu,
             gpu,
-            bins: TwoHotBins::new(config.value_bins),
+            bins,
             replay: SequenceReplay::new(config.replay_capacity),
             visitation: config.visitation_bonus.then(VisitationBonus::new),
             rngs: DreamerRngs::new(config.seed),
@@ -918,8 +946,14 @@ impl DreamerCore {
         fs::rename(&world_temporary, checkpoint.join(CHECKPOINT_WORLD))?;
         fs::rename(&behavior_temporary, checkpoint.join(CHECKPOINT_BEHAVIOR))?;
         fs::rename(&slow_temporary, checkpoint.join(CHECKPOINT_SLOW_VALUE))?;
+        let has_policy_ema = self.config.policy_ema_rate.is_some();
+        if has_policy_ema {
+            let policy_temporary = checkpoint.join(format!("{CHECKPOINT_POLICY_EMA}.tmp"));
+            self.policy_live.save_checkpoint(&policy_temporary)?;
+            fs::rename(&policy_temporary, checkpoint.join(CHECKPOINT_POLICY_EMA))?;
+        }
 
-        let (return_low, return_high) = self.return_normalizer.state();
+        let (return_low, return_high, return_norm_steps) = self.return_normalizer.state();
         let metadata = CheckpointMetadata {
             format: CHECKPOINT_FORMAT,
             architecture: checkpoint_architecture(&self.config).to_owned(),
@@ -936,9 +970,10 @@ impl DreamerCore {
             collection_streams: self.collection_streams,
             return_low,
             return_high,
+            return_norm_steps: Some(return_norm_steps),
             visitation: self.visitation.as_ref().map(VisitationBonus::state),
             future_head_revision: self.provenance().future_head_revision.map(str::to_owned),
-            tensor_sha256: Some(TensorFingerprints::read(checkpoint)?),
+            tensor_sha256: Some(TensorFingerprints::read(checkpoint, has_policy_ema)?),
         };
         let encoded = serde_json::to_vec_pretty(&metadata).map_err(io::Error::other)?;
         let metadata_temporary = checkpoint.join(format!("{CHECKPOINT_METADATA}.tmp"));
@@ -1431,13 +1466,7 @@ impl DreamerCore {
                     let continuation_target = batch.flags[time]
                         [first_row..first_row + microbatch_rows]
                         .iter()
-                        .map(|flags| {
-                            if flags.is_terminal {
-                                0.0
-                            } else {
-                                self.config.continuation_discount()
-                            }
-                        })
+                        .map(|flags| if flags.is_terminal { 0.0 } else { 1.0 })
                         .collect::<Vec<_>>();
                     self.world_train.set_input(
                         &format!("continuation_target_{local_time}"),
@@ -1692,10 +1721,21 @@ impl DreamerCore {
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:slow_value_submitted");
         let all_rows = starts * (horizon + 1);
+        let decoded_buffers = self.means_gpu.as_mut().map(|decoder| {
+            decoder.decode(&[
+                (&self.imagination, world::IMAGINATION_REWARD),
+                (&self.imagination, world::IMAGINATION_VALUE),
+                (&self.behavior_slow, 0),
+            ])
+        });
         let deter = flatten_time(&posterior.deter);
         let stoch = flatten_time(&posterior.stoch);
         let replay_start_feature = join_features(&deter, &stoch, starts, &self.config);
-        let distribution_elements = all_rows * self.config.value_bins;
+        let distribution_elements = if decoded_buffers.is_some() {
+            all_rows
+        } else {
+            all_rows * self.config.value_bins
+        };
         let mut action_samples = vec![0.0; starts * horizon * self.config.action_count];
         let mut reward_logits = vec![0.0; distribution_elements];
         let mut continuation = vec![0.0; all_rows];
@@ -1717,6 +1757,17 @@ impl DreamerCore {
                 0
             }
         ];
+        let distribution_buffers = decoded_buffers.unwrap_or_else(|| {
+            [
+                self.imagination
+                    .output_buffer(world::IMAGINATION_REWARD)
+                    .unwrap(),
+                self.imagination
+                    .output_buffer(world::IMAGINATION_VALUE)
+                    .unwrap(),
+                self.behavior_slow.output_buffer(0).unwrap(),
+            ]
+        });
         let mut readbacks: Vec<(blade_graphics::BufferPiece, &mut [f32])> = vec![
             (
                 self.imagination
@@ -1724,28 +1775,15 @@ impl DreamerCore {
                     .unwrap(),
                 &mut action_samples,
             ),
-            (
-                self.imagination
-                    .output_buffer(world::IMAGINATION_REWARD)
-                    .unwrap(),
-                &mut reward_logits,
-            ),
+            (distribution_buffers[0], &mut reward_logits),
             (
                 self.imagination
                     .output_buffer(world::IMAGINATION_CONTINUATION)
                     .unwrap(),
                 &mut continuation,
             ),
-            (
-                self.imagination
-                    .output_buffer(world::IMAGINATION_VALUE)
-                    .unwrap(),
-                &mut value_logits,
-            ),
-            (
-                self.behavior_slow.output_buffer(0).unwrap(),
-                &mut slow_logits,
-            ),
+            (distribution_buffers[1], &mut value_logits),
+            (distribution_buffers[2], &mut slow_logits),
         ];
         if self.config.uses_disagreement() {
             readbacks.push((
@@ -1765,7 +1803,12 @@ impl DreamerCore {
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:imagination_readback_done");
         let decode = |logits: &[f32]| {
-            decode_rows(logits, all_rows, &self.bins)
+            let means = if decoded_buffers.is_some() {
+                logits.to_vec()
+            } else {
+                decode_rows(logits, all_rows, &self.bins)
+            };
+            means
                 .chunks_exact(starts)
                 .map(<[f32]>::to_vec)
                 .collect::<Vec<_>>()
@@ -1806,6 +1849,7 @@ impl DreamerCore {
         meganeura::profiler::record_instant("phase:decode_done");
         let mut returns = (0..horizon).map(|_| vec![0.0; starts]).collect::<Vec<_>>();
         let mut weights = (0..horizon).map(|_| vec![0.0; starts]).collect::<Vec<_>>();
+        let discount = self.config.continuation_discount();
         for start in 0..starts {
             let reward = (0..=horizon)
                 .map(|time| rewards[time][start])
@@ -1826,10 +1870,14 @@ impl DreamerCore {
                 &reward,
                 &value,
                 &value,
-                1.0,
+                discount,
                 self.config.lambda,
             );
-            let trajectory_weights = continuation_weights(&continuation[..horizon]);
+            let discounted_continuation: Vec<f32> = continuation[..horizon]
+                .iter()
+                .map(|&c| c * discount)
+                .collect();
+            let trajectory_weights = continuation_weights(&discounted_continuation);
             for time in 0..horizon {
                 returns[time][start] = trajectory[time];
                 weights[time][start] = trajectory_weights[time];
@@ -1881,13 +1929,7 @@ impl DreamerCore {
             .flags
             .iter()
             .flatten()
-            .map(|flags| {
-                if flags.is_terminal {
-                    0.0
-                } else {
-                    self.config.continuation_discount()
-                }
-            })
+            .map(|flags| if flags.is_terminal { 0.0 } else { 1.0 })
             .collect::<Vec<_>>();
 
         let replay_rows = self.config.batch_size * (self.config.batch_length - 1);
@@ -2082,11 +2124,20 @@ impl DreamerCore {
         );
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:ema_end");
-        sync_matching(
-            &self.behavior_train,
-            &mut self.policy_live,
-            "behavior.actor.",
-        );
+        if let Some(rate) = self.config.policy_ema_rate {
+            ema_matching(
+                &mut self.behavior_train,
+                &mut self.policy_live,
+                "behavior.actor.",
+                rate,
+            );
+        } else {
+            sync_matching(
+                &self.behavior_train,
+                &mut self.policy_live,
+                "behavior.actor.",
+            );
+        }
         // Keep the world's frozen behavior heads ready for representation
         // supervision and consistent in checkpoints.
         sync_matching(&self.behavior_train, &mut self.world_train, "behavior.");
@@ -2303,6 +2354,14 @@ fn validate_checkpoint_metadata(metadata: &CheckpointMetadata) -> io::Result<()>
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "incompatible or missing visitation state",
+        ));
+    }
+    if let Some(fingerprints) = &metadata.tensor_sha256
+        && fingerprints.has_policy_ema() != metadata.config.policy_ema_rate.is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "checkpoint policy_ema presence disagrees with config.policy_ema_rate",
         ));
     }
     metadata
@@ -2662,6 +2721,7 @@ mod tests {
             collection_streams: 1,
             return_low: 0.0,
             return_high: 1.0,
+            return_norm_steps: Some(1),
             visitation: None,
             future_head_revision: None,
             perception: Some(PerceptionKind::LeVJepaTiny.identity("1".repeat(64))),
@@ -2764,7 +2824,7 @@ mod tests {
             fs::write(directory.join(name), b"original tensor file").unwrap();
         }
         let mut metadata = valid_checkpoint_metadata();
-        metadata.tensor_sha256 = Some(TensorFingerprints::read(&directory).unwrap());
+        metadata.tensor_sha256 = Some(TensorFingerprints::read(&directory, false).unwrap());
         fs::write(
             directory.join(CHECKPOINT_METADATA),
             serde_json::to_vec(&metadata).unwrap(),

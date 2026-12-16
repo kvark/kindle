@@ -1,14 +1,14 @@
 //! Categorical DreamerV3 world model graphs.
 
-use meganeura::{Graph, graph::NodeId};
+use meganeura::{Graph, graph::NodeId, nn};
 
 use super::behavior;
 use super::config::{DreamerConfig, ObservationKind};
 use super::exploration::Disagreement;
 use super::networks::{
-    FeatureDecoder, MlpHead, ObservationDecoder, Prior, Representation, RssmCore, categorical_kl,
-    feature, gumbel_sample, mixed_probabilities, scale, slice_columns, straight_through_sample,
-    sum, weighted_cross_entropy,
+    DREAMER_NORM_EPSILON, FeatureDecoder, LinearNorm, MlpHead, ObservationDecoder, Prior,
+    Representation, RssmCore, categorical_kl, feature, gumbel_sample, mixed_probabilities, scale,
+    slice_columns, straight_through_sample, sum, weighted_cross_entropy,
 };
 #[cfg(test)]
 use crate::vision::{OBSERVATION_CHANNELS, OBSERVATION_GRID};
@@ -30,7 +30,13 @@ pub const FUTURE_HEAD_REVISION: &str = "spatial-deterministic-v1";
 mod cdp;
 
 pub(crate) fn future_head_revision(config: &DreamerConfig) -> Option<&'static str> {
-    (config.loss_scales.future_prediction > 0.0).then_some(if config.cdp_centered {
+    (config.loss_scales.future_prediction > 0.0).then_some(if config.cdp_spatial {
+        if config.cdp_centered {
+            "spatial-centered-cosine-v1"
+        } else {
+            "spatial-cosine-v1"
+        }
+    } else if config.cdp_centered {
         "continuous-centered-cosine-v1"
     } else if config.is_cdp() {
         "continuous-cosine-v1"
@@ -128,9 +134,50 @@ impl WorldModel {
     }
 }
 
+struct SpatialCdpPredictor {
+    trunk: LinearNorm,
+    spatial: nn::Linear,
+    token_norm: nn::RmsNorm,
+    output: nn::Linear,
+    tokens: usize,
+    channels: usize,
+}
+
+impl SpatialCdpPredictor {
+    fn new(graph: &mut Graph, config: &DreamerConfig, name: &str, input: usize) -> Self {
+        let units = config.network().units;
+        let tokens = config.rgb_spatial_tokens();
+        let channels = config.rgb_encoded_channels();
+        Self {
+            trunk: LinearNorm::new(graph, &format!("{name}.trunk"), input, units),
+            spatial: nn::Linear::new(graph, &format!("{name}.spatial"), units, tokens * channels),
+            token_norm: nn::RmsNorm::new(
+                graph,
+                &format!("{name}.token.norm.weight"),
+                channels,
+                DREAMER_NORM_EPSILON,
+            ),
+            output: nn::Linear::new(graph, &format!("{name}.out"), channels, channels),
+            tokens,
+            channels,
+        }
+    }
+
+    fn forward(&self, graph: &mut Graph, deter: NodeId, batch: usize) -> NodeId {
+        let value = self.trunk.forward(graph, deter);
+        let value = self.spatial.forward(graph, value);
+        let value = graph.reshape(value, &[batch * self.tokens, self.channels]);
+        let value = self.token_norm.forward(graph, value);
+        let value = graph.silu(value);
+        let value = self.output.forward(graph, value);
+        graph.reshape(value, &[batch, self.tokens * self.channels])
+    }
+}
+
 enum FuturePredictor {
     Features(FeatureDecoder),
     Cdp(MlpHead),
+    SpatialCdp(SpatialCdpPredictor),
 }
 
 impl FuturePredictor {
@@ -138,6 +185,7 @@ impl FuturePredictor {
         match self {
             Self::Features(head) => head.forward(graph, deter, batch),
             Self::Cdp(head) => head.forward(graph, deter),
+            Self::SpatialCdp(head) => head.forward(graph, deter, batch),
         }
     }
 }
@@ -153,8 +201,12 @@ fn future_predictor(graph: &mut Graph, config: &DreamerConfig) -> FuturePredicto
         | ObservationKind::Rgb48
         | ObservationKind::Rgb32
         | ObservationKind::Rgb96 => {
-            let width = config.encoded_observation_dim();
-            FuturePredictor::Cdp(MlpHead::new(graph, name, input, width, 1, width))
+            if config.cdp_spatial {
+                FuturePredictor::SpatialCdp(SpatialCdpPredictor::new(graph, config, name, input))
+            } else {
+                let width = config.encoded_observation_dim();
+                FuturePredictor::Cdp(MlpHead::new(graph, name, input, width, 1, width))
+            }
         }
     }
 }
@@ -194,11 +246,18 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
     let mut encodings = Vec::with_capacity(length);
     for chunk in observations.chunks(time_batch_length) {
         let observation = stack_time(&mut graph, chunk, batch, config.observation_dim());
-        let encoded =
+        let encoded = if config.encoder_frozen_from_start() {
+            model.representation.encoder.forward_frozen(
+                &mut graph,
+                observation,
+                batch * chunk.len(),
+            )
+        } else {
             model
                 .representation
                 .encoder
-                .forward(&mut graph, observation, batch * chunk.len());
+                .forward(&mut graph, observation, batch * chunk.len())
+        };
         split_time(
             &mut graph,
             encoded,
@@ -210,8 +269,36 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
     }
     let cdp_center = config.cdp_centered.then(|| {
         let targets = stack_time(&mut graph, &encodings, batch, config.prediction_dim());
+        let targets = if config.cdp_spatial {
+            graph.reshape(
+                targets,
+                &[
+                    batch * length * config.rgb_spatial_tokens(),
+                    config.rgb_encoded_channels(),
+                ],
+            )
+        } else {
+            targets
+        };
         cdp::negative_target_mean(&mut graph, targets)
     });
+    let vicreg_loss =
+        (config.uses_cdp_vicreg() && !config.encoder_frozen_from_start()).then(|| {
+            let live_tokens = stack_time(&mut graph, &encodings, batch, config.prediction_dim());
+            let live_tokens = graph.reshape(
+                live_tokens,
+                &[
+                    batch * length * config.rgb_spatial_tokens(),
+                    config.rgb_encoded_channels(),
+                ],
+            );
+            cdp::vicreg_regularization(
+                &mut graph,
+                live_tokens,
+                config.cdp_vicreg_variance_scale,
+                config.cdp_vicreg_covariance_scale,
+            )
+        });
     let mut head_inputs = Vec::with_capacity(length);
     let mut exploration_states = Vec::new();
     let mut exploration_actions = Vec::new();
@@ -385,6 +472,16 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
             let per_row = if config.is_cdp() {
                 // Upstream CDP includes episode starts, predicting their
                 // embeddings from the reset recurrent state (without pixels).
+                let (prediction, target) = if config.cdp_spatial {
+                    let tokens = rows * config.rgb_spatial_tokens();
+                    let channels = config.rgb_encoded_channels();
+                    (
+                        graph.reshape(prediction, &[tokens, channels]),
+                        graph.reshape(target, &[tokens, channels]),
+                    )
+                } else {
+                    (prediction, target)
+                };
                 let (prediction, target) = if let Some(center) = cdp_center {
                     (
                         graph.bias_add(prediction, center),
@@ -520,6 +617,11 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
         scale(&mut graph, replay_value, scales.replay_value),
     ];
     let total = sum(&mut graph, &weighted);
+    let total = if let Some(loss) = vicreg_loss {
+        graph.add(total, loss)
+    } else {
+        total
+    };
     let total = if let Some(loss) = exploration_loss {
         graph.add(total, loss)
     } else {
@@ -1097,6 +1199,58 @@ mod tests {
     fn tiny_world_training_graph_autodiffs_and_compiles() {
         let config = DreamerConfig::tiny(3);
         let graph = build_training_graph(&config, config.world_backprop_length);
+        let (plan, _) = meganeura::compile_training_graph(&graph);
+        assert!(!plan.dispatches.is_empty());
+    }
+
+    #[test]
+    fn frozen_encoder_from_start_keeps_parameters_without_gradients() {
+        let mut config = DreamerConfig::tiny(3);
+        config.observation_kind = ObservationKind::Rgb64;
+        config.loss_scales.reconstruction = 0.0;
+        config.loss_scales.future_prediction = 500.0;
+        config.encoder_freeze_update = Some(0);
+        let graph = build_training_graph(&config, config.world_backprop_length);
+        let (plan, _) = meganeura::compile_training_graph(&graph);
+        let encoder_params: Vec<_> = graph
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.op {
+                meganeura::graph::Op::Parameter { name }
+                    if name.starts_with("world.representation.encoder.") =>
+                {
+                    Some(name.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!encoder_params.is_empty());
+        let grad_params: std::collections::HashSet<_> = plan
+            .param_grad_pairs
+            .iter()
+            .map(|(param, _)| *param)
+            .collect();
+        for (name, buf) in &plan.param_buffers {
+            if name.starts_with("world.representation.encoder.") {
+                assert!(
+                    !grad_params.contains(buf),
+                    "frozen encoder parameter {name} must not receive gradients"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zero_latent_unimix_training_graph_uses_log_softmax_and_compiles() {
+        let mut config = DreamerConfig::tiny(3);
+        config.unimix = 0.0;
+        let graph = build_training_graph(&config, config.world_backprop_length);
+        assert!(
+            graph
+                .nodes()
+                .iter()
+                .any(|node| matches!(node.op, meganeura::graph::Op::LogSoftmax))
+        );
         let (plan, _) = meganeura::compile_training_graph(&graph);
         assert!(!plan.dispatches.is_empty());
     }

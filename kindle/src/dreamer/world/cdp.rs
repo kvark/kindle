@@ -41,6 +41,63 @@ pub(super) fn cosine_distance(graph: &mut Graph, prediction: NodeId, target: Nod
     graph.add(one, negative)
 }
 
+/// VICReg variance hinge + off-diagonal covariance regularization directly on
+/// live `[samples, channels]` encoder tokens to prevent constant and low-rank
+/// subspace collapse without freezing the encoder.
+pub(super) fn vicreg_regularization(
+    graph: &mut Graph,
+    tokens: NodeId,
+    variance_scale: f32,
+    covariance_scale: f32,
+) -> NodeId {
+    let shape = graph.node(tokens).ty.shape.clone();
+    assert_eq!(shape.len(), 2);
+    let (samples, channels) = (shape[0], shape[1]);
+    assert!(samples >= 2 && channels >= 1);
+    assert!(variance_scale > 0.0 || covariance_scale > 0.0);
+
+    // Center per channel along the sample axis (differentiable through tokens).
+    let transposed = graph.transpose(tokens);
+    let sum = graph.sum_inner(transposed);
+    let negative_mean = graph.scale(sum, -1.0 / samples as f32);
+    let negative_mean = graph.reshape(negative_mean, &[channels]);
+    let centered = graph.bias_add(tokens, negative_mean);
+    let centered_t = graph.transpose(centered);
+
+    let mut terms = Vec::with_capacity(2);
+    if variance_scale > 0.0 {
+        let squared = graph.mul(centered_t, centered_t);
+        let variance_sum = graph.sum_inner(squared);
+        let variance = graph.scale(variance_sum, 1.0 / (samples - 1) as f32);
+        let epsilon = graph.constant(vec![1e-4; channels], &[channels, 1]);
+        let bounded = graph.add(variance, epsilon);
+        let log_var = graph.log(bounded);
+        let half_log = graph.scale(log_var, 0.5);
+        let std = graph.exp(half_log);
+        let negative_std = graph.neg(std);
+        let ones = graph.constant(vec![1.0; channels], &[channels, 1]);
+        let margin = graph.add(ones, negative_std);
+        let hinge = graph.relu(margin);
+        let variance_loss = graph.mean_all(hinge);
+        terms.push(scale(graph, variance_loss, variance_scale));
+    }
+    if covariance_scale > 0.0 {
+        let cov = graph.matmul(centered_t, centered);
+        let cov = graph.scale(cov, 1.0 / (samples - 1) as f32);
+        let mut off_diagonal = vec![1.0; channels * channels];
+        for i in 0..channels {
+            off_diagonal[i * channels + i] = 0.0;
+        }
+        let mask = graph.constant(off_diagonal, &[channels, channels]);
+        let masked = graph.mul(cov, mask);
+        let squared = graph.mul(masked, masked);
+        let total = graph.sum_all(squared);
+        let covariance_loss = scale(graph, total, 1.0 / channels as f32);
+        terms.push(scale(graph, covariance_loss, covariance_scale));
+    }
+    super::sum(graph, &terms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +131,58 @@ mod tests {
         assert_eq!(future_head_revision(&config), Some("continuous-cosine-v1"));
         let backward = meganeura::autodiff::differentiate(&graph);
         assert!(!backward.outputs().is_empty());
+    }
+
+    #[test]
+    fn spatial_cdp_with_vicreg_cuts_predictor_params_and_trains_live_encoder() {
+        use meganeura::graph::Op;
+        let mut flat_config = DreamerConfig::tiny(3);
+        flat_config.observation_kind = ObservationKind::Rgb96;
+        flat_config.loss_scales.reconstruction = 0.0;
+        flat_config.loss_scales.future_prediction = 500.0;
+        flat_config.cdp_centered = true;
+
+        let mut spatial_config = flat_config.clone();
+        spatial_config.cdp_spatial = true;
+        spatial_config.cdp_vicreg_variance_scale = 25.0;
+        spatial_config.cdp_vicreg_covariance_scale = 1.0;
+
+        let flat = build_training_graph(&flat_config, flat_config.world_backprop_length);
+        let spatial = build_training_graph(&spatial_config, spatial_config.world_backprop_length);
+        assert_eq!(
+            future_head_revision(&spatial_config),
+            Some("spatial-centered-cosine-v1")
+        );
+        let predictor_params = |g: &Graph| -> usize {
+            g.nodes()
+                .iter()
+                .filter_map(|n| match &n.op {
+                    Op::Parameter { name } if name.starts_with("world.future_predictor.") => {
+                        Some(n.ty.shape.iter().product::<usize>())
+                    }
+                    _ => None,
+                })
+                .sum()
+        };
+        assert!(
+            predictor_params(&spatial) < predictor_params(&flat),
+            "spatial predictor ({}) should be smaller than flat MLP ({})",
+            predictor_params(&spatial),
+            predictor_params(&flat)
+        );
+        let (plan, _) = meganeura::compile_training_graph(&spatial);
+        assert!(!plan.dispatches.is_empty());
+        let grad_params: std::collections::HashSet<_> = plan
+            .param_grad_pairs
+            .iter()
+            .map(|(param, _)| *param)
+            .collect();
+        assert!(
+            plan.param_buffers.iter().any(|(name, buf)| {
+                name.starts_with("world.representation.encoder.") && grad_params.contains(buf)
+            }),
+            "live encoder must receive gradients under spatial CDP + VICReg"
+        );
     }
 
     #[test]

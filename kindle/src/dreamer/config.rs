@@ -187,6 +187,10 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
 /// Configuration of the D3 baseline. Defaults use the upstream 12M preset;
 /// the pinned upstream default is 200M. Larger presets remain one enum change.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -206,6 +210,19 @@ pub struct DreamerConfig {
     /// full replay batch's target mean. Acting/forecast outputs stay raw.
     #[serde(default)]
     pub cdp_centered: bool,
+    /// Predict each spatial CNN token independently from `deter` with a compact
+    /// spatial head (~9x fewer parameters than the flat MLP) and average cosine
+    /// distance per spatial location so small objects are not drowned out.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cdp_spatial: bool,
+    /// VICReg variance hinge weight applied directly to live CNN tokens `[N, C]`
+    /// to prevent channel collapse without freezing or transplanting the encoder.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cdp_vicreg_variance_scale: f32,
+    /// VICReg off-diagonal covariance penalty applied directly to live CNN tokens
+    /// `[N, C]` to prevent low-rank subspace collapse.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cdp_vicreg_covariance_scale: f32,
     /// Per-patch hidden width immediately before the 64-channel feature decoder
     /// output. Fresh configs use 64 to avoid a hard affine rank bottleneck.
     /// Zero preserves the preset vision depth for legacy checkpoints.
@@ -243,13 +260,17 @@ pub struct DreamerConfig {
     pub actor_unimix: f32,
     pub actor_entropy: f32,
     pub slow_value_rate: f32,
+    /// Optional online EMA rate in (0, 0.5) for live acting/evaluation actor
+    /// weights (analogous to `slow_value_rate`), replacing offline checkpoint averaging.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_ema_rate: Option<f32>,
     pub return_norm_rate: f32,
     pub learning_rate: f32,
     /// Optional CNN/feature-adapter rate; defaults to the world learning rate.
     #[serde(default)]
     pub encoder_learning_rate: Option<f32>,
-    /// Learner step from which the encoder's learning rate is zero; its
-    /// optimizer moments keep tracking. Requires `encoder_learning_rate`.
+    /// Learner step from which the encoder's learning rate is zero. Setting `Some(0)`
+    /// freezes encoder weights from the very first update and skips encoder backprop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoder_freeze_update: Option<u64>,
     /// Learner step from which every optimizer's learning rate is
@@ -335,6 +356,9 @@ impl DreamerConfig {
             observation_kind: ObservationKind::Features,
             replay_compact_rgb: false,
             cdp_centered: false,
+            cdp_spatial: false,
+            cdp_vicreg_variance_scale: 0.0,
+            cdp_vicreg_covariance_scale: 0.0,
             observation_decoder_depth: OBSERVATION_CHANNELS,
             // Full visual replay entries are intentionally compressed to a
             // fixed 7x7x64 map. 100k entries are ~1.25 GB before RSSM context.
@@ -357,6 +381,7 @@ impl DreamerConfig {
             actor_unimix: 0.0,
             actor_entropy: 3e-4,
             slow_value_rate: 0.02,
+            policy_ema_rate: None,
             return_norm_rate: 0.01,
             learning_rate: 4e-5,
             encoder_learning_rate: None,
@@ -479,6 +504,17 @@ impl DreamerConfig {
         16
     }
 
+    /// Number of spatial token locations `(side / 16)^2` emitted by the RGB encoder.
+    pub const fn rgb_spatial_tokens(&self) -> usize {
+        let side = self.observation_grid() / self.rgb_encoder_reduction();
+        side * side
+    }
+
+    /// Per-location channel width emitted by the RGB encoder.
+    pub fn rgb_encoded_channels(&self) -> usize {
+        self.network().vision_depth * 4
+    }
+
     /// Width of one stored device-replay observation in 32-bit words.
     pub fn replay_observation_words(&self) -> usize {
         if self.replay_compact_rgb {
@@ -542,6 +578,14 @@ impl DreamerConfig {
     /// Whether training graphs take the entropy coefficient as an input.
     pub fn actor_entropy_scheduled(&self) -> bool {
         self.actor_entropy_drop_update.is_some()
+    }
+
+    pub fn encoder_frozen_from_start(&self) -> bool {
+        self.encoder_freeze_update == Some(0)
+    }
+
+    pub fn uses_cdp_vicreg(&self) -> bool {
+        self.cdp_vicreg_variance_scale > 0.0 || self.cdp_vicreg_covariance_scale > 0.0
     }
 
     pub fn is_cdp(&self) -> bool {
@@ -625,6 +669,35 @@ impl DreamerConfig {
                 "centered CDP requires CDP with full-batch BPTT and at least two targets".into(),
             );
         }
+        if self.cdp_spatial && !self.is_cdp() {
+            return Err("spatial CDP requires CDP".into());
+        }
+        for (name, scale) in [
+            ("cdp_vicreg_variance_scale", self.cdp_vicreg_variance_scale),
+            (
+                "cdp_vicreg_covariance_scale",
+                self.cdp_vicreg_covariance_scale,
+            ),
+        ] {
+            if !scale.is_finite() || scale < 0.0 {
+                return Err(format!("{name} must be finite and non-negative"));
+            }
+        }
+        if self.uses_cdp_vicreg()
+            && (!self.is_cdp()
+                || self.world_backprop_length != self.batch_length
+                || self.world_microbatch_size() != self.batch_size
+                || self
+                    .batch_size
+                    .saturating_mul(self.batch_length)
+                    .saturating_mul(self.rgb_spatial_tokens())
+                    < 2)
+        {
+            return Err(
+                "CDP VICReg regularization requires CDP with full-batch BPTT and at least two tokens"
+                    .into(),
+            );
+        }
         if self.observation_kind.is_rgb()
             && (self.visitation_bonus
                 || (self.loss_scales.future_prediction > 0.0)
@@ -703,18 +776,22 @@ impl DreamerConfig {
         if !(0.0..0.5).contains(&self.slow_value_rate) {
             return Err("slow_value_rate must be in [0, 0.5)".into());
         }
+        if self
+            .policy_ema_rate
+            .is_some_and(|rate| !(rate.is_finite() && rate > 0.0 && rate < 0.5))
+        {
+            return Err("policy_ema_rate must be finite and in (0, 0.5)".into());
+        }
         if !(0.0..=1.0).contains(&self.return_norm_rate) {
             return Err("return_norm_rate must be in [0, 1]".into());
         }
         if !self.learning_rate.is_finite() || self.learning_rate <= 0.0 {
             return Err("learning_rate must be finite and positive".into());
         }
-        if self.encoder_freeze_update.is_some_and(|update| update == 0)
-            || (self.encoder_freeze_update.is_some() && self.encoder_learning_rate.is_none())
+        if self.encoder_freeze_update.is_some_and(|update| update > 0)
+            && self.encoder_learning_rate.is_none()
         {
-            return Err(
-                "encoder_freeze_update must be positive and requires encoder_learning_rate".into(),
-            );
+            return Err("nonzero encoder_freeze_update requires encoder_learning_rate".into());
         }
         if self.learning_rate_drop_update.is_some() != self.learning_rate_drop_factor.is_some()
             || self
@@ -1065,9 +1142,11 @@ mod tests {
             serde_json::from_slice::<DreamerConfig>(&json).unwrap()
         );
         frozen.encoder_freeze_update = Some(0);
-        assert!(frozen.check().is_err());
-        frozen.encoder_freeze_update = Some(1);
+        assert!(frozen.check().is_ok());
+        assert!(frozen.encoder_frozen_from_start());
         frozen.encoder_learning_rate = None;
+        assert!(frozen.check().is_ok());
+        frozen.encoder_freeze_update = Some(1);
         assert!(frozen.check().is_err());
         assert!(
             serde_json::to_value(&config)
@@ -1099,6 +1178,30 @@ mod tests {
                 .get("actor_entropy_drop_update")
                 .is_none()
         );
+        let mut live = config.clone();
+        live.cdp_spatial = true;
+        live.cdp_vicreg_variance_scale = 25.0;
+        live.cdp_vicreg_covariance_scale = 1.0;
+        live.policy_ema_rate = Some(0.002);
+        live.world_backprop_length = live.batch_length;
+        assert!(live.check().is_ok());
+        assert!(live.uses_cdp_vicreg());
+        let json = serde_json::to_vec(&live).unwrap();
+        assert_eq!(
+            live,
+            serde_json::from_slice::<DreamerConfig>(&json).unwrap()
+        );
+        let mut bad_ema = live.clone();
+        bad_ema.policy_ema_rate = Some(0.5);
+        assert!(bad_ema.check().is_err());
+        bad_ema.policy_ema_rate = Some(0.0);
+        assert!(bad_ema.check().is_err());
+        let mut bad_vicreg = live.clone();
+        bad_vicreg.cdp_vicreg_variance_scale = -1.0;
+        assert!(bad_vicreg.check().is_err());
+        let mut non_cdp = DreamerConfig::new(18);
+        non_cdp.cdp_spatial = true;
+        assert!(non_cdp.check().is_err());
         assert!(!config.actor_entropy_scheduled());
         assert_eq!(config.actor_entropy_at(150_000), config.actor_entropy);
         let mut sharper = config.clone();

@@ -8,6 +8,7 @@
 mod acting_gpu;
 mod agent;
 mod behavior;
+mod categorical_gpu;
 mod checkpoint;
 mod config;
 mod cpu;

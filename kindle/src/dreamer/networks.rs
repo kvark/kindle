@@ -5,7 +5,7 @@ use meganeura::{Graph, graph::NodeId, nn};
 use super::config::{DreamerConfig, ObservationKind};
 use crate::vision::{OBSERVATION_CHANNELS, OBSERVATION_GRID};
 
-const DREAMER_NORM_EPSILON: f32 = 1e-4;
+pub(crate) const DREAMER_NORM_EPSILON: f32 = 1e-4;
 
 mod rgb;
 
@@ -197,13 +197,13 @@ pub(crate) fn weighted_cross_entropy(
 
 // Upstream `nn.Norm("rms")` applies a learned scale but no shift. Its `shift`
 // option is only read by the layer-normalization branch.
-struct LinearNorm {
+pub(crate) struct LinearNorm {
     linear: nn::Linear,
     norm: nn::RmsNorm,
 }
 
 impl LinearNorm {
-    fn new(graph: &mut Graph, name: &str, input: usize, output: usize) -> Self {
+    pub(crate) fn new(graph: &mut Graph, name: &str, input: usize, output: usize) -> Self {
         Self {
             linear: nn::Linear::new(graph, name, input, output),
             norm: nn::RmsNorm::new(
@@ -215,7 +215,7 @@ impl LinearNorm {
         }
     }
 
-    fn forward(&self, graph: &mut Graph, input: NodeId) -> NodeId {
+    pub(crate) fn forward(&self, graph: &mut Graph, input: NodeId) -> NodeId {
         let value = self.linear.forward(graph, input);
         let value = self.norm.forward(graph, value);
         graph.silu(value)
@@ -497,6 +497,18 @@ impl ObservationEncoder {
             Self::Rgb(encoder) => encoder.forward(graph, observation, batch),
         }
     }
+
+    pub(crate) fn forward_frozen(
+        &self,
+        graph: &mut Graph,
+        observation: NodeId,
+        batch: usize,
+    ) -> NodeId {
+        match self {
+            Self::Features(encoder) => encoder.forward_frozen(graph, observation, batch),
+            Self::Rgb(encoder) => encoder.forward_frozen(graph, observation, batch),
+        }
+    }
 }
 
 pub(crate) struct FeatureEncoder {
@@ -530,6 +542,20 @@ impl FeatureEncoder {
         let value = self.patch0.forward(graph, observation);
         let value = self.patch1.forward(graph, value);
         graph.reshape(value, &[batch, self.output_dim()])
+    }
+
+    pub(crate) fn forward_frozen(
+        &self,
+        graph: &mut Graph,
+        observation: NodeId,
+        batch: usize,
+    ) -> NodeId {
+        let patches = OBSERVATION_GRID * OBSERVATION_GRID;
+        let observation = graph.reshape(observation, &[batch * patches, OBSERVATION_CHANNELS]);
+        let value = self.patch0.forward_frozen(graph, observation);
+        let value = self.patch1.forward_frozen(graph, value);
+        let output = graph.reshape(value, &[batch, self.output_dim()]);
+        graph.stop_gradient(output)
     }
 }
 
@@ -600,6 +626,9 @@ pub(crate) fn mixed_probabilities(
     unimix: f32,
 ) -> NodeId {
     let probabilities = graph.softmax(logits);
+    if unimix == 0.0 {
+        return probabilities;
+    }
     let retained = graph.constant(vec![1.0 - unimix; rows * classes], &[rows, classes]);
     let probabilities = graph.mul(probabilities, retained);
     let uniform = graph.constant(
@@ -683,10 +712,17 @@ pub(crate) fn categorical_kl(
         prior_logits
     };
     let rows = batch * stoch;
-    let posterior = mixed_probabilities(graph, posterior_logits, rows, classes, unimix);
-    let prior = mixed_probabilities(graph, prior_logits, rows, classes, unimix);
-    let posterior_log = graph.log(posterior);
-    let prior_log = graph.log(prior);
+    let (posterior, posterior_log, prior_log) = if unimix == 0.0 {
+        // Use log_softmax directly so saturated logits never produce 0 * -inf = NaN.
+        let posterior_log = graph.log_softmax(posterior_logits);
+        let posterior = graph.exp(posterior_log);
+        let prior_log = graph.log_softmax(prior_logits);
+        (posterior, posterior_log, prior_log)
+    } else {
+        let posterior = mixed_probabilities(graph, posterior_logits, rows, classes, unimix);
+        let prior = mixed_probabilities(graph, prior_logits, rows, classes, unimix);
+        (posterior, graph.log(posterior), graph.log(prior))
+    };
     let negative_prior = graph.neg(prior_log);
     let log_ratio = graph.add(posterior_log, negative_prior);
     let elements = graph.mul(posterior, log_ratio);

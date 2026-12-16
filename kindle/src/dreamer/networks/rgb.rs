@@ -45,6 +45,30 @@ impl Convolution {
             self.output_side * self.output_side,
         )
     }
+
+    pub(crate) fn forward_frozen(&self, graph: &mut Graph, input: NodeId, batch: usize) -> NodeId {
+        let weight = graph.stop_gradient(self.layer.weight);
+        let value = graph.conv2d(
+            input,
+            weight,
+            batch as u32,
+            self.layer.in_channels,
+            self.layer.in_h,
+            self.layer.in_w,
+            self.layer.out_channels,
+            self.layer.kernel_h,
+            self.layer.kernel_w,
+            self.layer.stride,
+            self.layer.padding,
+        );
+        let bias = graph.stop_gradient(self.bias);
+        graph.add_per_channel(
+            value,
+            bias,
+            self.layer.out_channels,
+            self.output_side * self.output_side,
+        )
+    }
 }
 
 fn transpose_spatial(
@@ -65,10 +89,16 @@ fn normalize_image(
     batch: usize,
     channels: usize,
     side: usize,
+    frozen: bool,
 ) -> NodeId {
     let value = transpose_spatial(graph, value, batch, channels, side * side);
     let value = graph.reshape(value, &[batch * side * side, channels]);
-    let value = norm.forward(graph, value);
+    let value = if frozen {
+        let weight = graph.stop_gradient(norm.weight);
+        graph.rms_norm(value, weight, norm.eps)
+    } else {
+        norm.forward(graph, value)
+    };
     let value = graph.silu(value);
     let value = transpose_spatial(graph, value, batch, side * side, channels);
     graph.reshape(value, &[batch * channels * side * side])
@@ -105,8 +135,33 @@ impl ConvNorm {
         batch: usize,
         pool: bool,
     ) -> NodeId {
+        self.forward_impl(graph, input, batch, pool, false)
+    }
+
+    pub(crate) fn forward_frozen(
+        &self,
+        graph: &mut Graph,
+        input: NodeId,
+        batch: usize,
+        pool: bool,
+    ) -> NodeId {
+        self.forward_impl(graph, input, batch, pool, true)
+    }
+
+    fn forward_impl(
+        &self,
+        graph: &mut Graph,
+        input: NodeId,
+        batch: usize,
+        pool: bool,
+        frozen: bool,
+    ) -> NodeId {
         let layer = &self.convolution.layer;
-        let mut value = self.convolution.forward(graph, input, batch);
+        let mut value = if frozen {
+            self.convolution.forward_frozen(graph, input, batch)
+        } else {
+            self.convolution.forward(graph, input, batch)
+        };
         let mut side = self.convolution.output_side;
         if pool {
             value = graph.max_pool_2d(
@@ -129,6 +184,7 @@ impl ConvNorm {
             batch,
             layer.out_channels as usize,
             side as usize,
+            frozen,
         )
     }
 }
@@ -175,12 +231,24 @@ impl Encoder {
     }
 
     pub(super) fn forward(&self, graph: &mut Graph, input: NodeId, batch: usize) -> NodeId {
+        self.forward_impl(graph, input, batch, false)
+    }
+
+    pub(super) fn forward_frozen(&self, graph: &mut Graph, input: NodeId, batch: usize) -> NodeId {
+        self.forward_impl(graph, input, batch, true)
+    }
+
+    fn forward_impl(&self, graph: &mut Graph, input: NodeId, batch: usize, frozen: bool) -> NodeId {
         let mut value = graph.reshape(
             input,
             &[batch * self.input_channels * self.side * self.side],
         );
         for layer in &self.layers {
-            value = layer.forward(graph, value, batch, true);
+            value = if frozen {
+                layer.forward_frozen(graph, value, batch, true)
+            } else {
+                layer.forward(graph, value, batch, true)
+            };
         }
         let value = transpose_spatial(
             graph,
@@ -189,7 +257,12 @@ impl Encoder {
             self.channels,
             (self.side / 16) * (self.side / 16),
         );
-        graph.reshape(value, &[batch, self.output_dim()])
+        let output = graph.reshape(value, &[batch, self.output_dim()]);
+        if frozen {
+            graph.stop_gradient(output)
+        } else {
+            output
+        }
     }
 }
 
@@ -315,6 +388,7 @@ impl Decoder {
             batch,
             self.channels,
             self.side / 16,
+            false,
         );
         let mut side = self.side / 16;
         let mut channels = self.channels;

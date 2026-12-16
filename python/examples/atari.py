@@ -59,13 +59,17 @@ def sha256_file(path: str | Path) -> str:
 
 def checkpoint_identity(path: str | Path) -> dict:
     checkpoint = Path(path)
+    tensors = {
+        name: sha256_file(checkpoint / f"{name}.safetensors")
+        for name in ("world", "behavior", "slow_value")
+    }
+    policy_ema = checkpoint / "policy_ema.safetensors"
+    if policy_ema.exists():
+        tensors["policy_ema"] = sha256_file(policy_ema)
     return {
         "path": str(checkpoint.resolve()),
         "metadata_sha256": sha256_file(checkpoint / "metadata.json"),
-        "tensor_sha256": {
-            name: sha256_file(checkpoint / f"{name}.safetensors")
-            for name in ("world", "behavior", "slow_value")
-        },
+        "tensor_sha256": tensors,
     }
 
 

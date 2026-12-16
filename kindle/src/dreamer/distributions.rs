@@ -36,7 +36,6 @@ impl TwoHotBins {
         self.values.len()
     }
 
-    #[cfg(test)]
     pub(super) fn values(&self) -> &[f32] {
         &self.values
     }
@@ -192,6 +191,7 @@ pub struct PercentileNormalizer {
     high: f32,
     rate: f32,
     minimum_scale: f32,
+    steps: u64,
 }
 
 impl PercentileNormalizer {
@@ -203,6 +203,7 @@ impl PercentileNormalizer {
             high: 0.0,
             rate,
             minimum_scale,
+            steps: 0,
         }
     }
 
@@ -221,20 +222,28 @@ impl PercentileNormalizer {
         };
         self.low = (1.0 - self.rate) * self.low + self.rate * percentile(0.05);
         self.high = (1.0 - self.rate) * self.high + self.rate * percentile(0.95);
+        self.steps = self.steps.saturating_add(1);
     }
 
     pub fn scale(&self) -> f32 {
-        (self.high - self.low).max(self.minimum_scale)
+        let correction = if self.steps == 0 || self.rate == 0.0 {
+            1.0
+        } else {
+            let decay = (1.0 - f64::from(self.rate)).powi(self.steps.min(i32::MAX as u64) as i32);
+            (1.0 - decay).max(f64::from(self.rate)) as f32
+        };
+        ((self.high - self.low) / correction).max(self.minimum_scale)
     }
 
-    pub(crate) fn state(&self) -> (f32, f32) {
-        (self.low, self.high)
+    pub(crate) fn state(&self) -> (f32, f32, u64) {
+        (self.low, self.high, self.steps)
     }
 
-    pub(crate) fn restore(&mut self, low: f32, high: f32) {
+    pub(crate) fn restore(&mut self, low: f32, high: f32, steps: u64) {
         assert!(low.is_finite() && high.is_finite());
         self.low = low;
         self.high = high;
+        self.steps = steps;
     }
 }
 
@@ -341,14 +350,22 @@ mod tests {
     }
 
     #[test]
-    fn percentile_normalizer_matches_d3_linear_percentiles_and_ema() {
+    fn percentile_normalizer_matches_d3_linear_percentiles_and_bias_corrected_ema() {
         let mut normalizer = PercentileNormalizer::new(0.5, 1.0);
         normalizer.update(&(0..=20).map(|value| value as f32).collect::<Vec<_>>());
-        assert_eq!(normalizer.state(), (0.5, 9.5));
-        assert_eq!(normalizer.scale(), 9.0);
+        assert_eq!(normalizer.state(), (0.5, 9.5, 1));
+        // Bias correction: (9.5 - 0.5) / (1 - 0.5^1) = 18.0 = p95(19) - p05(1).
+        assert_eq!(normalizer.scale(), 18.0);
 
         normalizer.update(&[4.0; 21]);
-        assert_eq!(normalizer.state(), (2.25, 6.75));
-        assert_eq!(normalizer.scale(), 4.5);
+        assert_eq!(normalizer.state(), (2.25, 6.75, 2));
+        // Bias correction: (6.75 - 2.25) / (1 - 0.5^2) = 4.5 / 0.75 = 6.0.
+        assert_eq!(normalizer.scale(), 6.0);
+
+        // Step-1 bias correction with D3's slow rate (0.01) must not shrink early scales 100x.
+        let mut slow = PercentileNormalizer::new(0.01, 1.0);
+        let values: Vec<f32> = (0..=100).map(|v| v as f32).collect();
+        slow.update(&values);
+        assert!((slow.scale() - 90.0).abs() < 1e-4);
     }
 }
