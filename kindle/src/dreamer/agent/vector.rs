@@ -910,7 +910,7 @@ impl VectorDreamerAgent {
     pub(super) fn observe_refs(&mut self, transitions: &[(usize, &Transition)]) -> Vec<Reward> {
         self.core
             .check_arrivals(transitions.iter().map(|(id, t)| (*id, t.flags(), t.reward)));
-        let rewards = self.perception.ingest(
+        self.perception.ingest(
             &mut self.core,
             &transitions
                 .iter()
@@ -920,8 +920,7 @@ impl VectorDreamerAgent {
                 .iter()
                 .map(|(id, t)| (*id, t.flags(), t.reward))
                 .collect::<Vec<_>>(),
-        );
-        rewards
+        )
     }
 
     /// Context used by the complete perception/belief/policy pipeline.

@@ -323,7 +323,6 @@ pub struct DreamerCore {
     readback: Readback,
     device_copies: DeviceCopies,
     uniforms_gpu: super::uniform_gpu::UniformGpu,
-    means_gpu: Option<super::categorical_gpu::CategoricalGpu>,
     config: DreamerConfig,
     perception_identity: Option<PerceptionIdentity>,
     bins: TwoHotBins,
@@ -475,10 +474,8 @@ impl DreamerCore {
             share_matching(&mut world_train, target, "world.");
         }
         share_matching(&mut world_train, &mut world_posterior, "world.");
-        share_matching(&mut world_train, &mut world_posterior, "encoder.");
         if let Some(prefix) = &mut replay_prefix {
             share_matching(&mut world_train, prefix, "world.");
-            share_matching(&mut world_train, prefix, "encoder.");
         }
         share_matching(&mut behavior_train, &mut imagination, "behavior.");
         sync_matching(&behavior_train, &mut behavior_slow, "behavior.value.");
@@ -491,13 +488,6 @@ impl DreamerCore {
             readback: Readback::new(Arc::clone(&gpu)),
             device_copies: DeviceCopies::new(Arc::clone(&gpu)),
             uniforms_gpu: super::uniform_gpu::UniformGpu::new(Arc::clone(&gpu)),
-            means_gpu: std::env::var_os("KINDLE_DEVICE_MEANS").map(|_| {
-                super::categorical_gpu::CategoricalGpu::new(
-                    Arc::clone(&gpu),
-                    &TwoHotBins::new(config.value_bins),
-                    config.batch_size * config.batch_length * (config.imagination_length + 1),
-                )
-            }),
             gpu,
             bins: TwoHotBins::new(config.value_bins),
             replay: SequenceReplay::new(config.replay_capacity),
@@ -1637,7 +1627,6 @@ impl DreamerCore {
             targets.push(decoder);
         }
         sync_matching_many(&self.world_train, &mut targets, "world.");
-        sync_matching_many(&self.world_train, &mut targets, "encoder.");
     }
 
     fn imagine_and_target(
@@ -1703,21 +1692,10 @@ impl DreamerCore {
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:slow_value_submitted");
         let all_rows = starts * (horizon + 1);
-        let decoded_buffers = self.means_gpu.as_mut().map(|decoder| {
-            decoder.decode(&[
-                (&self.imagination, world::IMAGINATION_REWARD),
-                (&self.imagination, world::IMAGINATION_VALUE),
-                (&self.behavior_slow, 0),
-            ])
-        });
         let deter = flatten_time(&posterior.deter);
         let stoch = flatten_time(&posterior.stoch);
         let replay_start_feature = join_features(&deter, &stoch, starts, &self.config);
-        let distribution_elements = if decoded_buffers.is_some() {
-            all_rows
-        } else {
-            all_rows * self.config.value_bins
-        };
+        let distribution_elements = all_rows * self.config.value_bins;
         let mut action_samples = vec![0.0; starts * horizon * self.config.action_count];
         let mut reward_logits = vec![0.0; distribution_elements];
         let mut continuation = vec![0.0; all_rows];
@@ -1739,17 +1717,6 @@ impl DreamerCore {
                 0
             }
         ];
-        let distribution_buffers = decoded_buffers.unwrap_or_else(|| {
-            [
-                self.imagination
-                    .output_buffer(world::IMAGINATION_REWARD)
-                    .unwrap(),
-                self.imagination
-                    .output_buffer(world::IMAGINATION_VALUE)
-                    .unwrap(),
-                self.behavior_slow.output_buffer(0).unwrap(),
-            ]
-        });
         let mut readbacks: Vec<(blade_graphics::BufferPiece, &mut [f32])> = vec![
             (
                 self.imagination
@@ -1757,15 +1724,28 @@ impl DreamerCore {
                     .unwrap(),
                 &mut action_samples,
             ),
-            (distribution_buffers[0], &mut reward_logits),
+            (
+                self.imagination
+                    .output_buffer(world::IMAGINATION_REWARD)
+                    .unwrap(),
+                &mut reward_logits,
+            ),
             (
                 self.imagination
                     .output_buffer(world::IMAGINATION_CONTINUATION)
                     .unwrap(),
                 &mut continuation,
             ),
-            (distribution_buffers[1], &mut value_logits),
-            (distribution_buffers[2], &mut slow_logits),
+            (
+                self.imagination
+                    .output_buffer(world::IMAGINATION_VALUE)
+                    .unwrap(),
+                &mut value_logits,
+            ),
+            (
+                self.behavior_slow.output_buffer(0).unwrap(),
+                &mut slow_logits,
+            ),
         ];
         if self.config.uses_disagreement() {
             readbacks.push((
@@ -1785,12 +1765,7 @@ impl DreamerCore {
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:imagination_readback_done");
         let decode = |logits: &[f32]| {
-            let means = if decoded_buffers.is_some() {
-                logits.to_vec()
-            } else {
-                decode_rows(logits, all_rows, &self.bins)
-            };
-            means
+            decode_rows(logits, all_rows, &self.bins)
                 .chunks_exact(starts)
                 .map(<[f32]>::to_vec)
                 .collect::<Vec<_>>()

@@ -36,6 +36,7 @@ impl TwoHotBins {
         self.values.len()
     }
 
+    #[cfg(test)]
     pub(super) fn values(&self) -> &[f32] {
         &self.values
     }
