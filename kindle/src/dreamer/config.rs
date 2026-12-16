@@ -264,6 +264,10 @@ pub struct DreamerConfig {
     /// weights (analogous to `slow_value_rate`), replacing offline checkpoint averaging.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_ema_rate: Option<f32>,
+    /// Optional online EMA rate in (0, 0.5) for live acting/evaluation world
+    /// weights (`world_observe_live`: encoder, posterior, and RSSM dynamics).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_ema_rate: Option<f32>,
     pub return_norm_rate: f32,
     pub learning_rate: f32,
     /// Optional CNN/feature-adapter rate; defaults to the world learning rate.
@@ -382,6 +386,7 @@ impl DreamerConfig {
             actor_entropy: 3e-4,
             slow_value_rate: 0.02,
             policy_ema_rate: None,
+            world_ema_rate: None,
             return_norm_rate: 0.01,
             learning_rate: 4e-5,
             encoder_learning_rate: None,
@@ -781,6 +786,12 @@ impl DreamerConfig {
             .is_some_and(|rate| !(rate.is_finite() && rate > 0.0 && rate < 0.5))
         {
             return Err("policy_ema_rate must be finite and in (0, 0.5)".into());
+        }
+        if self
+            .world_ema_rate
+            .is_some_and(|rate| !(rate.is_finite() && rate > 0.0 && rate < 0.5))
+        {
+            return Err("world_ema_rate must be finite and in (0, 0.5)".into());
         }
         if !(0.0..=1.0).contains(&self.return_norm_rate) {
             return Err("return_norm_rate must be in [0, 1]".into());
@@ -1183,6 +1194,7 @@ mod tests {
         live.cdp_vicreg_variance_scale = 25.0;
         live.cdp_vicreg_covariance_scale = 1.0;
         live.policy_ema_rate = Some(0.002);
+        live.world_ema_rate = Some(0.00004);
         live.world_backprop_length = live.batch_length;
         assert!(live.check().is_ok());
         assert!(live.uses_cdp_vicreg());
@@ -1195,6 +1207,11 @@ mod tests {
         bad_ema.policy_ema_rate = Some(0.5);
         assert!(bad_ema.check().is_err());
         bad_ema.policy_ema_rate = Some(0.0);
+        assert!(bad_ema.check().is_err());
+        bad_ema.policy_ema_rate = Some(0.002);
+        bad_ema.world_ema_rate = Some(0.5);
+        assert!(bad_ema.check().is_err());
+        bad_ema.world_ema_rate = Some(0.0);
         assert!(bad_ema.check().is_err());
         let mut bad_vicreg = live.clone();
         bad_vicreg.cdp_vicreg_variance_scale = -1.0;

@@ -10,6 +10,7 @@ pub(super) const WORLD: &str = "world.safetensors";
 pub(super) const BEHAVIOR: &str = "behavior.safetensors";
 pub(super) const SLOW_VALUE: &str = "slow_value.safetensors";
 pub(super) const POLICY_EMA: &str = "policy_ema.safetensors";
+pub(super) const WORLD_EMA: &str = "world_ema.safetensors";
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub(super) struct TensorFingerprints {
@@ -18,10 +19,16 @@ pub(super) struct TensorFingerprints {
     slow_value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     policy_ema: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_ema: Option<String>,
 }
 
 impl TensorFingerprints {
-    pub fn read(directory: &Path, include_policy_ema: bool) -> io::Result<Self> {
+    pub fn read(
+        directory: &Path,
+        include_policy_ema: bool,
+        include_world_ema: bool,
+    ) -> io::Result<Self> {
         Ok(Self {
             world: crate::vision::checkpoint_sha256(&directory.join(WORLD))?,
             behavior: crate::vision::checkpoint_sha256(&directory.join(BEHAVIOR))?,
@@ -29,11 +36,18 @@ impl TensorFingerprints {
             policy_ema: include_policy_ema
                 .then(|| crate::vision::checkpoint_sha256(&directory.join(POLICY_EMA)))
                 .transpose()?,
+            world_ema: include_world_ema
+                .then(|| crate::vision::checkpoint_sha256(&directory.join(WORLD_EMA)))
+                .transpose()?,
         })
     }
 
     pub fn has_policy_ema(&self) -> bool {
         self.policy_ema.is_some()
+    }
+
+    pub fn has_world_ema(&self) -> bool {
+        self.world_ema.is_some()
     }
 
     pub fn verify(&self, directory: &Path) -> io::Result<()> {
@@ -56,6 +70,15 @@ impl TensorFingerprints {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("checkpoint {POLICY_EMA} SHA-256 mismatch; damaged or mixed save"),
+                ));
+            }
+        }
+        if let Some(expected) = &self.world_ema {
+            let actual = crate::vision::checkpoint_sha256(&directory.join(WORLD_EMA))?;
+            if actual != *expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("checkpoint {WORLD_EMA} SHA-256 mismatch; damaged or mixed save"),
                 ));
             }
         }

@@ -98,6 +98,31 @@ pub(super) fn vicreg_regularization(
     super::sum(graph, &terms)
 }
 
+/// Remove each spatial location's temporal mean across the batch before
+/// applying VICReg so static background/wall differences across the spatial
+/// grid cannot satisfy variance/covariance regularization.
+pub(super) fn temporal_vicreg_regularization(
+    graph: &mut Graph,
+    live_tokens: NodeId,
+    spatial_tokens: usize,
+    channels: usize,
+    variance_scale: f32,
+    covariance_scale: f32,
+) -> NodeId {
+    let shape = graph.node(live_tokens).ty.shape.clone();
+    assert_eq!(shape.len(), 2);
+    let (rows, width) = (shape[0], shape[1]);
+    assert!(rows >= 2 && width == spatial_tokens * channels);
+
+    let transposed = graph.transpose(live_tokens);
+    let sum = graph.sum_inner(transposed);
+    let negative_mean = graph.scale(sum, -1.0 / rows as f32);
+    let negative_mean = graph.reshape(negative_mean, &[width]);
+    let temporal_delta = graph.bias_add(live_tokens, negative_mean);
+    let reshaped = graph.reshape(temporal_delta, &[rows * spatial_tokens, channels]);
+    vicreg_regularization(graph, reshaped, variance_scale, covariance_scale)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

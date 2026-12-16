@@ -113,7 +113,8 @@ def test_live_learning_cdp_and_policy_ema_flags(monkeypatch, tmp_path):
         "atari_vector.py", "--output", str(tmp_path / "live.jsonl"),
         "--cdp", "--cdp-centered", "--cdp-spatial",
         "--cdp-vicreg-variance", "25", "--cdp-vicreg-covariance", "1",
-        "--policy-ema-rate", "0.002", "--encoder-freeze-update", "0",
+        "--policy-ema-rate", "0.002", "--world-ema-rate", "0.00004",
+        "--encoder-freeze-update", "0",
     ])
     with pytest.raises(RuntimeError, match="config checked before GPU"):
         atari_vector.main()
@@ -122,4 +123,5 @@ def test_live_learning_cdp_and_policy_ema_flags(monkeypatch, tmp_path):
     assert cfg["cdp_vicreg_variance_scale"] == 25.0
     assert cfg["cdp_vicreg_covariance_scale"] == 1.0
     assert cfg["policy_ema_rate"] == 0.002
+    assert cfg["world_ema_rate"] == 0.00004
     assert cfg["encoder_freeze_update"] == 0

@@ -24,6 +24,7 @@ use super::checkpoint::{self, TensorFingerprints};
 use super::checkpoint::{
     BEHAVIOR as CHECKPOINT_BEHAVIOR, POLICY_EMA as CHECKPOINT_POLICY_EMA,
     SLOW_VALUE as CHECKPOINT_SLOW_VALUE, WORLD as CHECKPOINT_WORLD,
+    WORLD_EMA as CHECKPOINT_WORLD_EMA,
 };
 use super::config::DreamerConfig;
 use super::cpu;
@@ -400,6 +401,12 @@ impl DreamerCore {
                 &checkpoint.join(CHECKPOINT_POLICY_EMA),
             )?;
         }
+        if core.config.world_ema_rate.is_some() {
+            checkpoint::load_session(
+                &mut core.world_observe_live,
+                &checkpoint.join(CHECKPOINT_WORLD_EMA),
+            )?;
+        }
         core.learner_step = metadata.learner_step;
         core.environment_step = metadata.environment_step;
         core.return_normalizer.restore(
@@ -480,8 +487,12 @@ impl DreamerCore {
             &behavior_train_graph,
             config.seed ^ 0x5eed_0000_0000_0001,
         );
+        if config.world_ema_rate.is_some() {
+            sync_matching(&world_train, &mut world_observe_live, "world.");
+        } else {
+            share_matching(&mut world_train, &mut world_observe_live, "world.");
+        }
         for target in [
-            &mut world_observe_live,
             &mut imagination,
             &mut world_transition_live,
             &mut world_heads_live,
@@ -952,6 +963,13 @@ impl DreamerCore {
             self.policy_live.save_checkpoint(&policy_temporary)?;
             fs::rename(&policy_temporary, checkpoint.join(CHECKPOINT_POLICY_EMA))?;
         }
+        let has_world_ema = self.config.world_ema_rate.is_some();
+        if has_world_ema {
+            let world_ema_temporary = checkpoint.join(format!("{CHECKPOINT_WORLD_EMA}.tmp"));
+            self.world_observe_live
+                .save_checkpoint(&world_ema_temporary)?;
+            fs::rename(&world_ema_temporary, checkpoint.join(CHECKPOINT_WORLD_EMA))?;
+        }
 
         let (return_low, return_high, return_norm_steps) = self.return_normalizer.state();
         let metadata = CheckpointMetadata {
@@ -973,7 +991,11 @@ impl DreamerCore {
             return_norm_steps: Some(return_norm_steps),
             visitation: self.visitation.as_ref().map(VisitationBonus::state),
             future_head_revision: self.provenance().future_head_revision.map(str::to_owned),
-            tensor_sha256: Some(TensorFingerprints::read(checkpoint, has_policy_ema)?),
+            tensor_sha256: Some(TensorFingerprints::read(
+                checkpoint,
+                has_policy_ema,
+                has_world_ema,
+            )?),
         };
         let encoded = serde_json::to_vec_pretty(&metadata).map_err(io::Error::other)?;
         let metadata_temporary = checkpoint.join(format!("{CHECKPOINT_METADATA}.tmp"));
@@ -1197,6 +1219,7 @@ impl DreamerCore {
         timing.replay_refresh_seconds = stage.elapsed().as_secs_f64();
         let stage = Instant::now();
         self.sync_world_inference();
+        self.update_world_ema();
         timing.world_sync_seconds = stage.elapsed().as_secs_f64();
         let stage = Instant::now();
         let behavior = self.train_behavior(&behavior_batch);
@@ -1642,12 +1665,13 @@ impl DreamerCore {
     }
 
     fn sync_world_inference(&mut self) {
-        let mut targets = vec![
-            &mut self.world_observe_live,
-            &mut self.imagination,
-            &mut self.world_transition_live,
-            &mut self.world_heads_live,
-        ];
+        let mut targets = Vec::with_capacity(7);
+        if self.config.world_ema_rate.is_none() {
+            targets.push(&mut self.world_observe_live);
+        }
+        targets.push(&mut self.imagination);
+        targets.push(&mut self.world_transition_live);
+        targets.push(&mut self.world_heads_live);
         targets.push(&mut self.world_posterior);
         if let Some(prefix) = &mut self.replay_prefix {
             targets.push(prefix);
@@ -1656,6 +1680,18 @@ impl DreamerCore {
             targets.push(decoder);
         }
         sync_matching_many(&self.world_train, &mut targets, "world.");
+    }
+
+    fn update_world_ema(&mut self) {
+        if let Some(rate) = self.config.world_ema_rate {
+            let effective = ema_rate_with_warmup(rate, self.learner_step + 1);
+            ema_matching(
+                &mut self.world_train,
+                &mut self.world_observe_live,
+                "world.",
+                effective,
+            );
+        }
     }
 
     fn imagine_and_target(
@@ -2125,11 +2161,12 @@ impl DreamerCore {
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:ema_end");
         if let Some(rate) = self.config.policy_ema_rate {
+            let effective = ema_rate_with_warmup(rate, self.learner_step + 1);
             ema_matching(
                 &mut self.behavior_train,
                 &mut self.policy_live,
                 "behavior.actor.",
-                rate,
+                effective,
             );
         } else {
             sync_matching(
@@ -2364,10 +2401,26 @@ fn validate_checkpoint_metadata(metadata: &CheckpointMetadata) -> io::Result<()>
             "checkpoint policy_ema presence disagrees with config.policy_ema_rate",
         ));
     }
+    if let Some(fingerprints) = &metadata.tensor_sha256
+        && fingerprints.has_world_ema() != metadata.config.world_ema_rate.is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "checkpoint world_ema presence disagrees with config.world_ema_rate",
+        ));
+    }
     metadata
         .config
         .check()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Power-law warmup `max(base_rate, min(0.49, 8 / (8 + step)))` so online
+/// acting EMA tracks fast early progress without random-init lag and settles
+/// into a smooth late exponential average of `~1 / base_rate` updates.
+fn ema_rate_with_warmup(base_rate: f32, step: u64) -> f32 {
+    let warmup = 8.0 / (8.0 + step as f32);
+    warmup.min(0.49).max(base_rate)
 }
 
 fn keep_masks(
@@ -2824,7 +2877,7 @@ mod tests {
             fs::write(directory.join(name), b"original tensor file").unwrap();
         }
         let mut metadata = valid_checkpoint_metadata();
-        metadata.tensor_sha256 = Some(TensorFingerprints::read(&directory, false).unwrap());
+        metadata.tensor_sha256 = Some(TensorFingerprints::read(&directory, false, false).unwrap());
         fs::write(
             directory.join(CHECKPOINT_METADATA),
             serde_json::to_vec(&metadata).unwrap(),

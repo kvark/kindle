@@ -114,7 +114,11 @@ impl VectorCore {
             Mode::Inference,
             false,
         );
-        share_matching(&mut learner.world_train, &mut observe, "world.");
+        if config.world_ema_rate.is_some() {
+            share_matching(&mut learner.world_observe_live, &mut observe, "world.");
+        } else {
+            share_matching(&mut learner.world_train, &mut observe, "world.");
+        }
         if config.policy_ema_rate.is_some() {
             share_matching(&mut learner.policy_live, &mut policy, "behavior.actor.");
         } else {
@@ -526,7 +530,12 @@ impl VectorCore {
 
     fn sync_live(&mut self, last: &mut LearnReport) {
         let started = Instant::now();
-        sync_matching(&self.learner.world_train, &mut self.observe, "world.");
+        let world_source = if self.learner.config.world_ema_rate.is_some() {
+            &self.learner.world_observe_live
+        } else {
+            &self.learner.world_train
+        };
+        sync_matching(world_source, &mut self.observe, "world.");
         let world = started.elapsed().as_secs_f64();
         let started = Instant::now();
         let actor_source = if self.learner.config.policy_ema_rate.is_some() {

@@ -130,6 +130,8 @@ def main():
                         help="CDP: VICReg off-diagonal covariance scale on live CNN tokens to prevent rank collapse")
     parser.add_argument("--policy-ema-rate", type=float,
                         help="fresh training: online EMA rate in (0, 0.5) for live acting/evaluation actor weights")
+    parser.add_argument("--world-ema-rate", type=float,
+                        help="fresh training: online EMA rate in (0, 0.5) for live acting/evaluation world weights")
     parser.add_argument("--disagreement-scale", type=float, default=0.0,
                         help="CDP exploration: current latent disagreement in imagined and replay returns; zero disables the ensemble")
     parser.add_argument("--replay-capacity", type=int, default=100000)
@@ -356,7 +358,7 @@ def main():
         "--learning-rate-drop-factor", "--actor-entropy-drop-update", "--actor-entropy-drop-factor",
         "--acting-drop-update", "--acting-temperature", "--acting-unimix", "--dynamics-learning-rate",
         "--cdp", "--cdp-centered", "--cdp-spatial", "--cdp-vicreg-variance", "--cdp-vicreg-covariance",
-        "--cdp-scale", "--disagreement-scale", "--policy-ema-rate", "--training-precision",
+        "--cdp-scale", "--disagreement-scale", "--policy-ema-rate", "--world-ema-rate", "--training-precision",
         "--replay-compact",
     }
     if args.restore and any(arg.split("=", 1)[0] in training_options for arg in sys.argv[1:]):
@@ -452,6 +454,11 @@ def main():
             parser.error("policy-ema-rate must be finite and in (0, 0.5)")
         if args.evaluate:
             parser.error("policy-ema-rate requires fresh training")
+    if args.world_ema_rate is not None:
+        if not math.isfinite(args.world_ema_rate) or not 0 < args.world_ema_rate < 0.5:
+            parser.error("world-ema-rate must be finite and in (0, 0.5)")
+        if args.evaluate:
+            parser.error("world-ema-rate requires fresh training")
     if not math.isfinite(args.disagreement_scale) or args.disagreement_scale < 0:
         parser.error("disagreement-scale must be finite and non-negative")
     if args.disagreement_scale and not args.cdp:
@@ -547,6 +554,8 @@ def main():
             config["lambda"] = args.return_lambda
         if args.policy_ema_rate is not None:
             config["policy_ema_rate"] = args.policy_ema_rate
+        if args.world_ema_rate is not None:
+            config["world_ema_rate"] = args.world_ema_rate
         if learned_rgb:
             config["observation_kind"] = f"rgb{args.image_size or 64}"
             if args.replay_compact:

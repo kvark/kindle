@@ -269,32 +269,16 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
     }
     let cdp_center = config.cdp_centered.then(|| {
         let targets = stack_time(&mut graph, &encodings, batch, config.prediction_dim());
-        let targets = if config.cdp_spatial {
-            graph.reshape(
-                targets,
-                &[
-                    batch * length * config.rgb_spatial_tokens(),
-                    config.rgb_encoded_channels(),
-                ],
-            )
-        } else {
-            targets
-        };
         cdp::negative_target_mean(&mut graph, targets)
     });
     let vicreg_loss =
         (config.uses_cdp_vicreg() && !config.encoder_frozen_from_start()).then(|| {
             let live_tokens = stack_time(&mut graph, &encodings, batch, config.prediction_dim());
-            let live_tokens = graph.reshape(
-                live_tokens,
-                &[
-                    batch * length * config.rgb_spatial_tokens(),
-                    config.rgb_encoded_channels(),
-                ],
-            );
-            cdp::vicreg_regularization(
+            cdp::temporal_vicreg_regularization(
                 &mut graph,
                 live_tokens,
+                config.rgb_spatial_tokens(),
+                config.rgb_encoded_channels(),
                 config.cdp_vicreg_variance_scale,
                 config.cdp_vicreg_covariance_scale,
             )
@@ -472,16 +456,8 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
             let per_row = if config.is_cdp() {
                 // Upstream CDP includes episode starts, predicting their
                 // embeddings from the reset recurrent state (without pixels).
-                let (prediction, target) = if config.cdp_spatial {
-                    let tokens = rows * config.rgb_spatial_tokens();
-                    let channels = config.rgb_encoded_channels();
-                    (
-                        graph.reshape(prediction, &[tokens, channels]),
-                        graph.reshape(target, &[tokens, channels]),
-                    )
-                } else {
-                    (prediction, target)
-                };
+                // Per-location centering removes static spatial walls so global
+                // cosine distance focuses on temporally changing objects.
                 let (prediction, target) = if let Some(center) = cdp_center {
                     (
                         graph.bias_add(prediction, center),
