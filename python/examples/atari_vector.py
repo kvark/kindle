@@ -128,6 +128,8 @@ def main():
                         help="CDP: VICReg variance hinge scale on live CNN tokens to prevent channel collapse")
     parser.add_argument("--cdp-vicreg-covariance", type=float, default=0.0,
                         help="CDP: VICReg off-diagonal covariance scale on live CNN tokens to prevent rank collapse")
+    parser.add_argument("--cdp-target-ema-rate", type=float,
+                        help="CDP: optional JEPA/BYOL EMA target encoder rate in (0, 0.5) for non-jittering targets")
     parser.add_argument("--policy-ema-rate", type=float,
                         help="fresh training: online EMA rate in (0, 0.5) for live acting/evaluation actor weights")
     parser.add_argument("--world-ema-rate", type=float,
@@ -358,7 +360,7 @@ def main():
         "--learning-rate-drop-factor", "--actor-entropy-drop-update", "--actor-entropy-drop-factor",
         "--acting-drop-update", "--acting-temperature", "--acting-unimix", "--dynamics-learning-rate",
         "--cdp", "--cdp-centered", "--cdp-spatial", "--cdp-vicreg-variance", "--cdp-vicreg-covariance",
-        "--cdp-scale", "--disagreement-scale", "--policy-ema-rate", "--world-ema-rate", "--training-precision",
+        "--cdp-target-ema-rate", "--cdp-scale", "--disagreement-scale", "--policy-ema-rate", "--world-ema-rate", "--training-precision",
         "--replay-compact",
     }
     if args.restore and any(arg.split("=", 1)[0] in training_options for arg in sys.argv[1:]):
@@ -449,6 +451,11 @@ def main():
     if (args.cdp_vicreg_variance > 0 or args.cdp_vicreg_covariance > 0) and (
             not args.cdp or args.world_microbatch_size not in (None, args.batch_size)):
         parser.error("CDP VICReg regularization requires --cdp and full-batch world training")
+    if args.cdp_target_ema_rate is not None:
+        if not math.isfinite(args.cdp_target_ema_rate) or not 0 < args.cdp_target_ema_rate < 0.5:
+            parser.error("cdp-target-ema-rate must be finite and in (0, 0.5)")
+        if not args.cdp or args.evaluate or args.encoder_freeze_update == 0:
+            parser.error("cdp-target-ema-rate requires fresh CDP with a live (unfrozen) encoder")
     if args.policy_ema_rate is not None:
         if not math.isfinite(args.policy_ema_rate) or not 0 < args.policy_ema_rate < 0.5:
             parser.error("policy-ema-rate must be finite and in (0, 0.5)")
@@ -566,6 +573,8 @@ def main():
                 config.update(**cdp_rates, cdp_centered=args.cdp_centered, cdp_spatial=args.cdp_spatial,
                               cdp_vicreg_variance_scale=args.cdp_vicreg_variance,
                               cdp_vicreg_covariance_scale=args.cdp_vicreg_covariance)
+                if args.cdp_target_ema_rate is not None:
+                    config["cdp_target_ema_rate"] = args.cdp_target_ema_rate
         else:
             config["loss_scales"].update(reconstruction=0.0, future_prediction=0.25)
         exploration = (PersistentExploration(dict(kind=EXPLORATION_KIND,

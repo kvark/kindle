@@ -7,7 +7,7 @@ use crate::vision::{OBSERVATION_CHANNELS, OBSERVATION_GRID};
 
 pub(crate) const DREAMER_NORM_EPSILON: f32 = 1e-4;
 
-mod rgb;
+pub(crate) mod rgb;
 
 pub(crate) fn concat_columns(
     graph: &mut Graph,

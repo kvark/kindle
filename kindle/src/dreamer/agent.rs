@@ -487,6 +487,9 @@ impl DreamerCore {
             &behavior_train_graph,
             config.seed ^ 0x5eed_0000_0000_0001,
         );
+        if config.cdp_target_ema_rate.is_some() {
+            copy_target_encoder(&mut world_train);
+        }
         if config.world_ema_rate.is_some() {
             sync_matching(&world_train, &mut world_observe_live, "world.");
         } else {
@@ -1218,6 +1221,7 @@ impl DreamerCore {
             .update_context(&batch, &posterior.deter, &posterior.stoch, &self.config);
         timing.replay_refresh_seconds = stage.elapsed().as_secs_f64();
         let stage = Instant::now();
+        self.update_target_encoder();
         self.sync_world_inference();
         self.update_world_ema();
         timing.world_sync_seconds = stage.elapsed().as_secs_f64();
@@ -1680,6 +1684,13 @@ impl DreamerCore {
             targets.push(decoder);
         }
         sync_matching_many(&self.world_train, &mut targets, "world.");
+    }
+
+    fn update_target_encoder(&mut self) {
+        if let Some(rate) = self.config.cdp_target_ema_rate {
+            let effective = ema_rate_with_warmup(rate, self.learner_step + 1);
+            blend_target_encoder(&mut self.world_train, effective);
+        }
     }
 
     fn update_world_ema(&mut self) {
@@ -2421,6 +2432,47 @@ fn validate_checkpoint_metadata(metadata: &CheckpointMetadata) -> io::Result<()>
 fn ema_rate_with_warmup(base_rate: f32, step: u64) -> f32 {
     let warmup = 8.0 / (8.0 + step as f32);
     warmup.min(0.49).max(base_rate)
+}
+
+const LIVE_ENCODER_PREFIX: &str = "world.representation.encoder.";
+const TARGET_ENCODER_PREFIX: &str = "world.target_encoder.";
+
+fn copy_target_encoder(session: &mut Session) {
+    let pairs: Vec<(String, String)> = session
+        .param_names()
+        .into_iter()
+        .filter_map(|name| {
+            name.strip_prefix(LIVE_ENCODER_PREFIX)
+                .map(|suffix| (name.to_owned(), format!("{TARGET_ENCODER_PREFIX}{suffix}")))
+        })
+        .collect();
+    let source_names: Vec<&str> = pairs.iter().map(|(s, _)| s.as_str()).collect();
+    let values = session.read_params(&source_names);
+    for ((_, target), data) in pairs.iter().zip(values) {
+        session.set_parameter(target, &data);
+    }
+}
+
+fn blend_target_encoder(session: &mut Session, rate: f32) {
+    let pairs: Vec<(String, String)> = session
+        .param_names()
+        .into_iter()
+        .filter_map(|name| {
+            name.strip_prefix(LIVE_ENCODER_PREFIX)
+                .map(|suffix| (name.to_owned(), format!("{TARGET_ENCODER_PREFIX}{suffix}")))
+        })
+        .collect();
+    let source_names: Vec<&str> = pairs.iter().map(|(s, _)| s.as_str()).collect();
+    let target_names: Vec<&str> = pairs.iter().map(|(_, t)| t.as_str()).collect();
+    let sources = session.read_params(&source_names);
+    let mut targets = session.read_params(&target_names);
+    let keep = 1.0 - rate;
+    for ((_, target_name), (src, dst)) in pairs.iter().zip(sources.iter().zip(&mut targets)) {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            *d = keep * *d + rate * s;
+        }
+        session.set_parameter(target_name, dst);
+    }
 }
 
 fn keep_masks(

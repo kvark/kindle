@@ -198,6 +198,10 @@ pub(crate) struct Encoder {
 
 impl Encoder {
     pub(super) fn new(graph: &mut Graph, config: &DreamerConfig) -> Self {
+        Self::with_prefix(graph, config, "world.representation.encoder")
+    }
+
+    pub(crate) fn with_prefix(graph: &mut Graph, config: &DreamerConfig, prefix: &str) -> Self {
         let depth = config.network().vision_depth;
         let side = config.observation_grid();
         let input_channels = config.observation_channels();
@@ -209,7 +213,7 @@ impl Encoder {
                 let output = depth * mult;
                 let layer = ConvNorm::new(
                     graph,
-                    &format!("world.representation.encoder.cnn{i}"),
+                    &format!("{prefix}.cnn{i}"),
                     channels,
                     output,
                     side >> i,
@@ -226,7 +230,7 @@ impl Encoder {
         }
     }
 
-    pub(super) fn output_dim(&self) -> usize {
+    pub(crate) fn output_dim(&self) -> usize {
         (self.side / 16) * (self.side / 16) * self.channels
     }
 
@@ -234,7 +238,7 @@ impl Encoder {
         self.forward_impl(graph, input, batch, false)
     }
 
-    pub(super) fn forward_frozen(&self, graph: &mut Graph, input: NodeId, batch: usize) -> NodeId {
+    pub(crate) fn forward_frozen(&self, graph: &mut Graph, input: NodeId, batch: usize) -> NodeId {
         self.forward_impl(graph, input, batch, true)
     }
 

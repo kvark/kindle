@@ -223,6 +223,11 @@ pub struct DreamerConfig {
     /// `[N, C]` to prevent low-rank subspace collapse.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cdp_vicreg_covariance_scale: f32,
+    /// Optional JEPA/BYOL-style slow EMA target encoder rate in (0, 0.5) for CDP
+    /// future prediction targets (`world.target_encoder.*`), giving the predictor
+    /// a non-jittering target while keeping the live CNN encoder unfrozen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdp_target_ema_rate: Option<f32>,
     /// Per-patch hidden width immediately before the 64-channel feature decoder
     /// output. Fresh configs use 64 to avoid a hard affine rank bottleneck.
     /// Zero preserves the preset vision depth for legacy checkpoints.
@@ -363,6 +368,7 @@ impl DreamerConfig {
             cdp_spatial: false,
             cdp_vicreg_variance_scale: 0.0,
             cdp_vicreg_covariance_scale: 0.0,
+            cdp_target_ema_rate: None,
             observation_decoder_depth: OBSERVATION_CHANNELS,
             // Full visual replay entries are intentionally compressed to a
             // fixed 7x7x64 map. 100k entries are ~1.25 GB before RSSM context.
@@ -687,6 +693,17 @@ impl DreamerConfig {
             if !scale.is_finite() || scale < 0.0 {
                 return Err(format!("{name} must be finite and non-negative"));
             }
+        }
+        if self
+            .cdp_target_ema_rate
+            .is_some_and(|rate| !(rate.is_finite() && rate > 0.0 && rate < 0.5))
+        {
+            return Err("cdp_target_ema_rate must be finite and in (0, 0.5)".into());
+        }
+        if self.cdp_target_ema_rate.is_some()
+            && (!self.is_cdp() || self.encoder_frozen_from_start())
+        {
+            return Err("cdp_target_ema_rate requires CDP with a live (unfrozen) encoder".into());
         }
         if self.uses_cdp_vicreg()
             && (!self.is_cdp()

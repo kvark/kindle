@@ -211,6 +211,44 @@ mod tests {
     }
 
     #[test]
+    fn cdp_target_ema_encoder_is_frozen_while_live_encoder_trains() {
+        let mut config = DreamerConfig::tiny(3);
+        config.observation_kind = ObservationKind::Rgb96;
+        config.loss_scales.reconstruction = 0.0;
+        config.loss_scales.future_prediction = 500.0;
+        config.cdp_centered = true;
+        config.cdp_vicreg_variance_scale = 0.2;
+        config.cdp_vicreg_covariance_scale = 0.01;
+        config.cdp_target_ema_rate = Some(0.002);
+        let graph = build_training_graph(&config, config.world_backprop_length);
+        let (plan, _) = meganeura::compile_training_graph(&graph);
+        let grad_params: std::collections::HashSet<_> = plan
+            .param_grad_pairs
+            .iter()
+            .map(|(param, _)| *param)
+            .collect();
+        assert!(
+            plan.param_buffers
+                .iter()
+                .any(|(name, _)| name.starts_with("world.target_encoder.")),
+            "target encoder parameters must exist in the training graph"
+        );
+        assert!(
+            plan.param_buffers
+                .iter()
+                .filter(|(name, _)| name.starts_with("world.target_encoder."))
+                .all(|(_, buf)| !grad_params.contains(buf)),
+            "target encoder must receive zero gradients"
+        );
+        assert!(
+            plan.param_buffers.iter().any(|(name, buf)| {
+                name.starts_with("world.representation.encoder.") && grad_params.contains(buf)
+            }),
+            "live encoder must stay trainable"
+        );
+    }
+
+    #[test]
     #[ignore = "requires separately guarded GPU; independent F64 CDP cosine values, raw gradients and detached targets"]
     fn cosine_matches_f64_values_and_gradients() {
         check_cosine_values_and_gradients(false);

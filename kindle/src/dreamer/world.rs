@@ -94,6 +94,7 @@ impl WorldHeads {
 struct WorldModel {
     dynamics: Dynamics,
     representation: Representation,
+    target_encoder: Option<super::networks::rgb::Encoder>,
     decoder: Option<ObservationDecoder>,
     future_predictor: Option<FuturePredictor>,
     heads: WorldHeads,
@@ -110,6 +111,9 @@ impl WorldModel {
         Self {
             dynamics: Dynamics::new(graph, config),
             representation: Representation::new(graph, config),
+            target_encoder: config.cdp_target_ema_rate.map(|_| {
+                super::networks::rgb::Encoder::with_prefix(graph, config, "world.target_encoder")
+            }),
             decoder: config.trains_pixels().then(|| {
                 ObservationDecoder::new(graph, config, "world.decoder", config.feature_dim())
             }),
@@ -244,6 +248,7 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
         })
         .collect::<Vec<_>>();
     let mut encodings = Vec::with_capacity(length);
+    let mut target_encodings = Vec::with_capacity(length);
     for chunk in observations.chunks(time_batch_length) {
         let observation = stack_time(&mut graph, chunk, batch, config.observation_dim());
         let encoded = if config.encoder_frozen_from_start() {
@@ -266,9 +271,26 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
             model.representation.encoder.output_dim(),
             &mut encodings,
         );
+        if let Some(target_encoder) = &model.target_encoder {
+            let target_encoded =
+                target_encoder.forward_frozen(&mut graph, observation, batch * chunk.len());
+            split_time(
+                &mut graph,
+                target_encoded,
+                chunk.len(),
+                batch,
+                target_encoder.output_dim(),
+                &mut target_encodings,
+            );
+        }
     }
+    let cdp_targets = if model.target_encoder.is_some() {
+        &target_encodings
+    } else {
+        &encodings
+    };
     let cdp_center = config.cdp_centered.then(|| {
-        let targets = stack_time(&mut graph, &encodings, batch, config.prediction_dim());
+        let targets = stack_time(&mut graph, cdp_targets, batch, config.prediction_dim());
         cdp::negative_target_mean(&mut graph, targets)
     });
     let vicreg_loss =
@@ -361,7 +383,7 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
         let state = feature(&mut graph, deter, stoch, batch, config);
         head_inputs.push(HeadInputs {
             observation: if config.is_cdp() {
-                encodings[time]
+                cdp_targets[time]
             } else {
                 observations[time]
             },
