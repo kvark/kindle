@@ -26,6 +26,7 @@ pub(super) struct VectorCore {
     diagnostics: Option<Session>,
     action_temperature: Option<f32>,
     action_unimix: Option<f32>,
+    use_ema_acting: bool,
 }
 
 fn check_action_temperature(temperature: f32) -> Result<(), &'static str> {
@@ -89,7 +90,16 @@ fn select_action(
 }
 
 impl VectorCore {
-    fn new(mut learner: DreamerCore, streams: usize) -> Self {
+    fn new(learner: DreamerCore, streams: usize) -> Self {
+        Self::new_with_ema(learner, streams, false)
+    }
+
+    fn new_restored(learner: DreamerCore, streams: usize) -> Self {
+        let use_ema = learner.learner_step > 0 || learner.environment_step > 0;
+        Self::new_with_ema(learner, streams, use_ema)
+    }
+
+    fn new_with_ema(mut learner: DreamerCore, streams: usize, use_ema_acting: bool) -> Self {
         check_capacity(&learner.config, streams).unwrap();
         assert_eq!(learner.replay_len(), 0);
         learner.collection_streams = streams;
@@ -114,12 +124,12 @@ impl VectorCore {
             Mode::Inference,
             false,
         );
-        if config.world_ema_rate.is_some() {
+        if use_ema_acting && config.world_ema_rate.is_some() {
             share_matching(&mut learner.world_observe_live, &mut observe, "world.");
         } else {
             share_matching(&mut learner.world_train, &mut observe, "world.");
         }
-        if config.policy_ema_rate.is_some() {
+        if use_ema_acting && config.policy_ema_rate.is_some() {
             share_matching(&mut learner.policy_live, &mut policy, "behavior.actor.");
         } else {
             share_matching(&mut learner.behavior_train, &mut policy, "behavior.actor.");
@@ -159,6 +169,7 @@ impl VectorCore {
             diagnostics: None,
             action_temperature: None,
             action_unimix: None,
+            use_ema_acting,
         }
     }
 
@@ -530,7 +541,7 @@ impl VectorCore {
 
     fn sync_live(&mut self, last: &mut LearnReport) {
         let started = Instant::now();
-        let world_source = if self.learner.config.world_ema_rate.is_some() {
+        let world_source = if self.use_ema_acting && self.learner.config.world_ema_rate.is_some() {
             &self.learner.world_observe_live
         } else {
             &self.learner.world_train
@@ -538,7 +549,7 @@ impl VectorCore {
         sync_matching(world_source, &mut self.observe, "world.");
         let world = started.elapsed().as_secs_f64();
         let started = Instant::now();
-        let actor_source = if self.learner.config.policy_ema_rate.is_some() {
+        let actor_source = if self.use_ema_acting && self.learner.config.policy_ema_rate.is_some() {
             &self.learner.policy_live
         } else {
             &self.learner.behavior_train
@@ -716,7 +727,7 @@ impl VectorDreamerAgent {
         let learner = DreamerCore::restore_with_gpu(checkpoint.as_ref(), gpu, metadata)?;
         Ok(Self {
             perception: VectorPerception::Learned(Box::new(pixels)),
-            core: VectorCore::new(learner, streams),
+            core: VectorCore::new_restored(learner, streams),
         })
     }
 
@@ -796,7 +807,7 @@ impl VectorDreamerAgent {
         let learner = DreamerCore::restore_with_gpu(checkpoint.as_ref(), gpu, metadata)?;
         Ok(Self {
             perception: VectorPerception::Causal(Box::new(perception)),
-            core: VectorCore::new(learner, streams),
+            core: VectorCore::new_restored(learner, streams),
         })
     }
 
