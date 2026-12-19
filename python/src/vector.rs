@@ -24,6 +24,35 @@ pub(super) fn validate_streams(streams: &[usize], count: usize, items: usize) ->
 
 #[pymethods]
 impl PyVectorAgent {
+    #[classmethod]
+    fn learned_rgb(
+        _class: &Bound<'_, PyType>,
+        num_envs: usize,
+        config: &Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
+        let encoded: String = config
+            .py()
+            .import("json")?
+            .call_method1("dumps", (config,))?
+            .extract()?;
+        let config: DreamerConfig =
+            serde_json::from_str(&encoded).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let inner = VectorDreamerAgent::learned_rgb(config, num_envs)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    #[classmethod]
+    fn restore_rgb(
+        _class: &Bound<'_, PyType>,
+        dreamer_checkpoint: &str,
+        num_envs: usize,
+    ) -> PyResult<Self> {
+        let inner = VectorDreamerAgent::restore_rgb(dreamer_checkpoint, num_envs)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
     /// The config is the complete dictionary returned by kindle.default_config.
     #[new]
     #[pyo3(signature = (encoder_checkpoint, num_envs, config, *, encoder = "levjepa-tiny"))]
@@ -65,6 +94,18 @@ impl PyVectorAgent {
         Ok(Self { inner })
     }
 
+    fn set_action_temperature_for_evaluation(&mut self, temperature: f32) -> PyResult<()> {
+        self.inner
+            .set_action_temperature_for_evaluation(temperature)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn set_action_unimix_for_evaluation(&mut self, unimix: f32) -> PyResult<()> {
+        self.inner
+            .set_action_unimix_for_evaluation(unimix)
+            .map_err(PyValueError::new_err)
+    }
+
     fn begin_episodes(
         &mut self,
         streams: Vec<usize>,
@@ -98,6 +139,21 @@ impl PyVectorAgent {
                 .map_err(PyValueError::new_err),
             None => Ok(self.inner.act(mode)),
         }
+    }
+
+    /// Read-only values and scaled bonuses, after act and before observe.
+    fn behavior_predictions(&mut self) -> PyResult<(Vec<f32>, Vec<f32>)> {
+        self.inner
+            .behavior_predictions()
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Exact row-major actor inputs and raw logits, after act and before observe.
+    /// Logits precede temperature and unimix; this only copies existing buffers.
+    fn policy_inputs_and_logits(&mut self) -> PyResult<(Vec<f32>, Vec<f32>)> {
+        self.inner
+            .policy_inputs_and_logits()
+            .map_err(PyValueError::new_err)
     }
 
     fn observe(
@@ -152,6 +208,14 @@ impl PyVectorAgent {
         py: Python<'py>,
         maximum_updates: usize,
     ) -> PyResult<Bound<'py, PyAny>> {
+        if self.inner.action_temperature().is_some() {
+            return Err(PyValueError::new_err(
+                "action temperature is evaluation only",
+            ));
+        }
+        if self.inner.action_unimix().is_some() {
+            return Err(PyValueError::new_err("action unimix is evaluation only"));
+        }
         reports_to_python(py, &self.inner.learn_scheduled(maximum_updates))
     }
 

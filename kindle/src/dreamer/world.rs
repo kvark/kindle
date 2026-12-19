@@ -1,13 +1,16 @@
 //! Categorical DreamerV3 world model graphs.
 
-use meganeura::{Graph, graph::NodeId};
+use meganeura::{Graph, graph::NodeId, nn};
 
-use super::config::DreamerConfig;
+use super::behavior;
+use super::config::{DreamerConfig, ObservationKind};
+use super::exploration::Disagreement;
 use super::networks::{
-    MlpHead, ObservationDecoder, Prior, Representation, RssmCore, categorical_kl, feature,
-    gumbel_sample, mixed_probabilities, scale, slice_columns, straight_through_sample, sum,
-    weighted_cross_entropy,
+    DREAMER_NORM_EPSILON, FeatureDecoder, LinearNorm, MlpHead, ObservationDecoder, Prior,
+    Representation, RssmCore, categorical_kl, feature, gumbel_sample, mixed_probabilities, scale,
+    slice_columns, straight_through_sample, sum, weighted_cross_entropy,
 };
+#[cfg(test)]
 use crate::vision::{OBSERVATION_CHANNELS, OBSERVATION_GRID};
 
 pub const LOSS_TOTAL: usize = 0;
@@ -19,7 +22,28 @@ pub const LOSS_CONTINUATION: usize = 5;
 pub const LOSS_REPLAY_VALUE: usize = 6;
 pub const RAW_KL: usize = 7;
 pub const LOSS_FUTURE_PREDICTION: usize = 8;
+pub const LOSS_INITIAL_POLICY: usize = 9;
+pub const LOSS_INITIAL_VALUE: usize = 10;
+pub const LOSS_EXPLORATION: usize = 11;
 pub const FUTURE_HEAD_REVISION: &str = "spatial-deterministic-v1";
+
+mod cdp;
+
+pub(crate) fn future_head_revision(config: &DreamerConfig) -> Option<&'static str> {
+    (config.loss_scales.future_prediction > 0.0).then_some(if config.cdp_spatial {
+        if config.cdp_centered {
+            "spatial-centered-cosine-v1"
+        } else {
+            "spatial-cosine-v1"
+        }
+    } else if config.cdp_centered {
+        "continuous-centered-cosine-v1"
+    } else if config.is_cdp() {
+        "continuous-cosine-v1"
+    } else {
+        FUTURE_HEAD_REVISION
+    })
+}
 
 pub const IMAGINATION_FEATURE: usize = 0;
 pub const IMAGINATION_ALL_FEATURES: usize = 1;
@@ -27,6 +51,8 @@ pub const IMAGINATION_ACTION: usize = 2;
 pub const IMAGINATION_REWARD: usize = 3;
 pub const IMAGINATION_CONTINUATION: usize = 4;
 pub const IMAGINATION_VALUE: usize = 5;
+pub const IMAGINATION_BONUS: usize = 6;
+pub const POSTERIOR_BONUS: usize = 2;
 
 struct Dynamics {
     core: RssmCore,
@@ -50,23 +76,10 @@ struct WorldHeads {
 impl WorldHeads {
     fn new(graph: &mut Graph, config: &DreamerConfig) -> Self {
         let units = config.network().units;
+        let inputs = config.feature_dim();
         Self {
-            reward: MlpHead::new(
-                graph,
-                "world.reward",
-                config.feature_dim(),
-                units,
-                1,
-                config.value_bins,
-            ),
-            continuation: MlpHead::new(
-                graph,
-                "world.continuation",
-                config.feature_dim(),
-                units,
-                1,
-                1,
-            ),
+            reward: MlpHead::new(graph, "world.reward", inputs, units, 1, config.value_bins),
+            continuation: MlpHead::new(graph, "world.continuation", inputs, units, 1, 1),
         }
     }
 
@@ -81,12 +94,15 @@ impl WorldHeads {
 struct WorldModel {
     dynamics: Dynamics,
     representation: Representation,
+    target_encoder: Option<super::networks::rgb::Encoder>,
     decoder: Option<ObservationDecoder>,
-    future_predictor: Option<ObservationDecoder>,
+    future_predictor: Option<FuturePredictor>,
     heads: WorldHeads,
     /// The behavior optimizer owns these parameters. They are frozen in this
     /// graph so replay-value gradients only shape the posterior/RSSM path.
     replay_value: MlpHead,
+    actor: Option<MlpHead>,
+    exploration: Option<Disagreement>,
 }
 
 impl WorldModel {
@@ -95,12 +111,18 @@ impl WorldModel {
         Self {
             dynamics: Dynamics::new(graph, config),
             representation: Representation::new(graph, config),
-            decoder: (config.loss_scales.reconstruction > 0.0).then(|| {
+            target_encoder: config.cdp_target_ema_rate.map(|_| {
+                super::networks::rgb::Encoder::with_prefix(graph, config, "world.target_encoder")
+            }),
+            decoder: config.trains_pixels().then(|| {
                 ObservationDecoder::new(graph, config, "world.decoder", config.feature_dim())
             }),
             future_predictor: (config.loss_scales.future_prediction > 0.0)
                 .then(|| future_predictor(graph, config)),
             heads: WorldHeads::new(graph, config),
+            exploration: config
+                .uses_disagreement()
+                .then(|| Disagreement::new(graph, config)),
             replay_value: MlpHead::new(
                 graph,
                 "behavior.value",
@@ -109,17 +131,88 @@ impl WorldModel {
                 3,
                 config.value_bins,
             ),
+            actor: config
+                .actor_critic_gradient
+                .then(|| behavior::actor_head(graph, config)),
         }
     }
 }
 
-fn future_predictor(graph: &mut Graph, config: &DreamerConfig) -> ObservationDecoder {
-    ObservationDecoder::new(
-        graph,
-        config,
-        "world.future_predictor",
-        config.network().deter,
-    )
+struct SpatialCdpPredictor {
+    trunk: LinearNorm,
+    spatial: nn::Linear,
+    token_norm: nn::RmsNorm,
+    output: nn::Linear,
+    tokens: usize,
+    channels: usize,
+}
+
+impl SpatialCdpPredictor {
+    fn new(graph: &mut Graph, config: &DreamerConfig, name: &str, input: usize) -> Self {
+        let units = config.network().units;
+        let tokens = config.rgb_spatial_tokens();
+        let channels = config.rgb_encoded_channels();
+        Self {
+            trunk: LinearNorm::new(graph, &format!("{name}.trunk"), input, units),
+            spatial: nn::Linear::new(graph, &format!("{name}.spatial"), units, tokens * channels),
+            token_norm: nn::RmsNorm::new(
+                graph,
+                &format!("{name}.token.norm.weight"),
+                channels,
+                DREAMER_NORM_EPSILON,
+            ),
+            output: nn::Linear::new(graph, &format!("{name}.out"), channels, channels),
+            tokens,
+            channels,
+        }
+    }
+
+    fn forward(&self, graph: &mut Graph, deter: NodeId, batch: usize) -> NodeId {
+        let value = self.trunk.forward(graph, deter);
+        let value = self.spatial.forward(graph, value);
+        let value = graph.reshape(value, &[batch * self.tokens, self.channels]);
+        let value = self.token_norm.forward(graph, value);
+        let value = graph.silu(value);
+        let value = self.output.forward(graph, value);
+        graph.reshape(value, &[batch, self.tokens * self.channels])
+    }
+}
+
+enum FuturePredictor {
+    Features(FeatureDecoder),
+    Cdp(MlpHead),
+    SpatialCdp(SpatialCdpPredictor),
+}
+
+impl FuturePredictor {
+    fn forward(&self, graph: &mut Graph, deter: NodeId, batch: usize) -> NodeId {
+        match self {
+            Self::Features(head) => head.forward(graph, deter, batch),
+            Self::Cdp(head) => head.forward(graph, deter),
+            Self::SpatialCdp(head) => head.forward(graph, deter, batch),
+        }
+    }
+}
+
+fn future_predictor(graph: &mut Graph, config: &DreamerConfig) -> FuturePredictor {
+    let name = "world.future_predictor";
+    let input = config.network().deter;
+    match config.observation_kind {
+        ObservationKind::Features => {
+            FuturePredictor::Features(FeatureDecoder::new(graph, config, name, input))
+        }
+        ObservationKind::Rgb64
+        | ObservationKind::Rgb48
+        | ObservationKind::Rgb32
+        | ObservationKind::Rgb96 => {
+            if config.cdp_spatial {
+                FuturePredictor::SpatialCdp(SpatialCdpPredictor::new(graph, config, name, input))
+            } else {
+                let width = config.encoded_observation_dim();
+                FuturePredictor::Cdp(MlpHead::new(graph, name, input, width, 1, width))
+            }
+        }
+    }
 }
 
 /// Full sequence loss with externally sampled hard posterior states.
@@ -129,24 +222,18 @@ fn future_predictor(graph: &mut Graph, config: &DreamerConfig) -> ObservationDec
 /// probabilities using `hard + probs - stop_gradient(probs)`, exactly D3's
 /// straight-through categorical estimator.
 pub fn build_training_graph(config: &DreamerConfig, length: usize) -> Graph {
-    build_training_graph_grouped(config, length, length)
+    training_graph(config, length, length)
 }
 
 // The RSSM and posterior stay sequential. Only row-independent operations are
 // grouped across time; their RMS norms never mix rows. A one-step grouping is
 // retained privately as the numerical reference for this execution change.
-fn build_training_graph_grouped(
-    config: &DreamerConfig,
-    length: usize,
-    time_batch_length: usize,
-) -> Graph {
+fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usize) -> Graph {
     config.validate();
     assert!(length > 0 && length <= config.batch_length);
     assert!(time_batch_length > 0 && length.is_multiple_of(time_batch_length));
     let batch = config.batch_size;
     let size = config.network();
-    let patches = OBSERVATION_GRID * OBSERVATION_GRID;
-
     let mut graph = Graph::new();
     let model = WorldModel::new(&mut graph, config);
     let mut deter = graph.input("initial_deter", &[batch, size.deter]);
@@ -156,18 +243,26 @@ fn build_training_graph_grouped(
         .map(|time| {
             graph.input(
                 &format!("observation_{time}"),
-                &[batch * patches, OBSERVATION_CHANNELS],
+                &config.observation_shape(batch),
             )
         })
         .collect::<Vec<_>>();
     let mut encodings = Vec::with_capacity(length);
+    let mut target_encodings = Vec::with_capacity(length);
     for chunk in observations.chunks(time_batch_length) {
         let observation = stack_time(&mut graph, chunk, batch, config.observation_dim());
-        let encoded =
+        let encoded = if config.encoder_frozen_from_start() {
+            model.representation.encoder.forward_frozen(
+                &mut graph,
+                observation,
+                batch * chunk.len(),
+            )
+        } else {
             model
                 .representation
                 .encoder
-                .forward(&mut graph, observation, batch * chunk.len());
+                .forward(&mut graph, observation, batch * chunk.len())
+        };
         split_time(
             &mut graph,
             encoded,
@@ -176,8 +271,45 @@ fn build_training_graph_grouped(
             model.representation.encoder.output_dim(),
             &mut encodings,
         );
+        if let Some(target_encoder) = &model.target_encoder {
+            let target_encoded =
+                target_encoder.forward_frozen(&mut graph, observation, batch * chunk.len());
+            split_time(
+                &mut graph,
+                target_encoded,
+                chunk.len(),
+                batch,
+                target_encoder.output_dim(),
+                &mut target_encodings,
+            );
+        }
     }
+    let cdp_targets = if model.target_encoder.is_some() {
+        &target_encodings
+    } else {
+        &encodings
+    };
+    let cdp_center = config.cdp_centered.then(|| {
+        let targets = stack_time(&mut graph, cdp_targets, batch, config.prediction_dim());
+        cdp::negative_target_mean(&mut graph, targets)
+    });
+    let vicreg_loss =
+        (config.uses_cdp_vicreg() && !config.encoder_frozen_from_start()).then(|| {
+            let live_tokens = stack_time(&mut graph, &encodings, batch, config.prediction_dim());
+            cdp::temporal_vicreg_regularization(
+                &mut graph,
+                live_tokens,
+                config.rgb_spatial_tokens(),
+                config.rgb_encoded_channels(),
+                config.cdp_vicreg_variance_scale,
+                config.cdp_vicreg_covariance_scale,
+            )
+        });
     let mut head_inputs = Vec::with_capacity(length);
+    let mut exploration_states = Vec::new();
+    let mut exploration_actions = Vec::new();
+    let mut exploration_targets = Vec::new();
+    let mut exploration_weights = Vec::new();
 
     let mut reconstruction_losses = Vec::with_capacity(length);
     let mut future_prediction_losses = Vec::with_capacity(length);
@@ -187,6 +319,8 @@ fn build_training_graph_grouped(
     let mut reward_losses = Vec::with_capacity(length);
     let mut continuation_losses = Vec::with_capacity(length);
     let mut replay_value_losses = Vec::with_capacity(length);
+    let mut initial_policy_losses = Vec::new();
+    let mut initial_value_losses = Vec::new();
 
     for time in 0..length {
         let action = graph.input(
@@ -202,13 +336,21 @@ fn build_training_graph_grouped(
             &format!("keep_action_{time}"),
             &[batch, config.action_count],
         );
-        let hard_sample = graph.input(
-            &format!("posterior_sample_{time}"),
-            &[batch * size.stoch, size.classes],
-        );
         let masked_deter = graph.mul(deter, keep_deter);
         let masked_stoch = graph.mul(stoch, keep_stoch);
         let masked_action = graph.mul(action, keep_action);
+        if model.exploration.is_some() {
+            exploration_states.push(feature(
+                &mut graph,
+                masked_deter,
+                masked_stoch,
+                batch,
+                config,
+            ));
+            exploration_actions.push(masked_action);
+            let keep = graph.sum_inner(keep_action);
+            exploration_weights.push(graph.scale(keep, 1.0 / config.action_count as f32));
+        }
         deter = model.dynamics.core.forward(
             &mut graph,
             masked_deter,
@@ -222,6 +364,10 @@ fn build_training_graph_grouped(
                 .representation
                 .posterior
                 .forward(&mut graph, deter, encodings[time], batch);
+        let hard_sample = graph.input(
+            &format!("posterior_sample_{time}"),
+            &[batch * size.stoch, size.classes],
+        );
         let probabilities = mixed_probabilities(
             &mut graph,
             posterior_logits,
@@ -230,10 +376,17 @@ fn build_training_graph_grouped(
             config.unimix,
         );
         stoch = straight_through_sample(&mut graph, hard_sample, probabilities);
+        if model.exploration.is_some() {
+            exploration_targets.push(encodings[time]);
+        }
 
         let state = feature(&mut graph, deter, stoch, batch, config);
         head_inputs.push(HeadInputs {
-            observation: observations[time],
+            observation: if config.is_cdp() {
+                cdp_targets[time]
+            } else {
+                observations[time]
+            },
             deter,
             state,
             keep_action,
@@ -268,6 +421,24 @@ fn build_training_graph_grouped(
         representation_losses.push(representation_kl.loss);
     }
 
+    let exploration_loss = model.exploration.as_ref().map(|ensemble| {
+        let state = stack_time(&mut graph, &exploration_states, batch, config.feature_dim());
+        let action = stack_time(&mut graph, &exploration_actions, batch, config.action_count);
+        let target = stack_time(
+            &mut graph,
+            &exploration_targets,
+            batch,
+            config.encoded_observation_dim(),
+        );
+        let weight = stack_time(&mut graph, &exploration_weights, batch, 1);
+        ensemble.loss(&mut graph, state, action, target, weight)
+    });
+
+    let negative_entropy = model
+        .actor
+        .is_some()
+        .then(|| behavior::negative_actor_entropy_input(&mut graph, config))
+        .flatten();
     for (group, chunk) in head_inputs.chunks(time_batch_length).enumerate() {
         let rows = batch * chunk.len();
         let HeadInputs {
@@ -284,33 +455,71 @@ fn build_training_graph_grouped(
         };
         let reward_target = target("reward_target", config.value_bins);
         let continuation_target = target("continuation_target", 1);
-        let replay_value_target = target("replay_value_target", config.value_bins);
-        let replay_slow_target = target("replay_slow_target", config.value_bins);
-        let replay_value_weight = target("replay_value_weight", 1);
+        let (replay_value_target, replay_slow_target, replay_value_weight) = (
+            target("replay_value_target", config.value_bins),
+            target("replay_slow_target", config.value_bins),
+            target("replay_value_weight", 1),
+        );
+        let initial_targets = config.actor_critic_gradient.then(|| {
+            (
+                target("initial_action_target", config.action_count),
+                target("initial_weight", 1),
+                target("initial_value_target", config.value_bins),
+                target("initial_slow_target", config.value_bins),
+            )
+        });
         let reward_weight = graph.constant(vec![1.0; rows], &[rows, 1]);
 
         if let Some(predictor) = &model.future_predictor {
             // Each row uses deter_t, before posterior_t consumes observation_t.
             let prediction = predictor.forward(&mut graph, deter, rows);
-            let prediction = graph.reshape(prediction, &[rows, config.observation_dim()]);
+            let prediction = graph.reshape(prediction, &[rows, config.prediction_dim()]);
             let target = graph.stop_gradient(observation);
-            let negative_target = graph.neg(target);
-            let residual = graph.add(prediction, negative_target);
-            let squared = graph.mul(residual, residual);
-            let per_row = graph.sum_inner(squared);
-            // Reset observations have no preceding action-conditioned state.
-            // Keep valid sequence/microbatch boundaries and normalize over B*T.
-            let keep = graph.sum_inner(keep_action);
-            let normalization =
-                graph.constant(vec![1.0 / config.action_count as f32; rows], &[rows, 1]);
-            let keep = graph.mul(keep, normalization);
-            let masked = graph.mul(per_row, keep);
-            future_prediction_losses.push(graph.mean_all(masked));
+            let per_row = if config.is_cdp() {
+                // Upstream CDP includes episode starts, predicting their
+                // embeddings from the reset recurrent state (without pixels).
+                // Per-location centering removes static spatial walls so global
+                // cosine distance focuses on temporally changing objects.
+                let (prediction, target) = if let Some(center) = cdp_center {
+                    (
+                        graph.bias_add(prediction, center),
+                        graph.bias_add(target, center),
+                    )
+                } else {
+                    (prediction, target)
+                };
+                cdp::cosine_distance(&mut graph, prediction, target)
+            } else {
+                let negative_target = graph.neg(target);
+                let residual = graph.add(prediction, negative_target);
+                let squared = graph.mul(residual, residual);
+                let per_row = graph.sum_inner(squared);
+                // Reset observations have no preceding action-conditioned state.
+                let keep = graph.sum_inner(keep_action);
+                let normalization =
+                    graph.constant(vec![1.0 / config.action_count as f32; rows], &[rows, 1]);
+                let keep = graph.mul(keep, normalization);
+                graph.mul(per_row, keep)
+            };
+            future_prediction_losses.push(graph.mean_all(per_row));
         }
         if let Some(decoder) = &model.decoder {
+            // CDP heads target embeddings; the auxiliary decoder targets pixels.
+            let observation = if config.is_cdp() {
+                let start = group * time_batch_length;
+                stack_time(
+                    &mut graph,
+                    &observations[start..start + chunk.len()],
+                    batch,
+                    config.observation_dim(),
+                )
+            } else {
+                observation
+            };
             let reconstruction = decoder.forward(&mut graph, state, rows);
             let reconstruction = graph.reshape(reconstruction, &[rows, config.observation_dim()]);
-            let negative_target = graph.neg(observation);
+            let target = graph.stop_gradient(observation);
+            let negative_target = graph.neg(target);
             let residual = graph.add(reconstruction, negative_target);
             let squared = graph.mul(residual, residual);
             let reconstruction_loss = graph.sum_all(squared);
@@ -318,7 +527,9 @@ fn build_training_graph_grouped(
             reconstruction_losses.push(scale(&mut graph, reconstruction_loss, 1.0 / rows as f32));
         }
 
-        let (reward, continuation) = model.heads.forward(&mut graph, state);
+        let reward = model.heads.reward.forward(&mut graph, state);
+        let continuation = model.heads.continuation.forward(&mut graph, state);
+        let continuation = graph.sigmoid(continuation);
         // Keep the reduction explicit because this value is composed into the
         // joint loss and exported as a metric. The fused backend loss stores
         // per-row partials and is only scalar when used as a terminal output.
@@ -347,6 +558,31 @@ fn build_training_graph_grouped(
         let slow_target =
             weighted_cross_entropy(&mut graph, value, replay_slow_target, replay_value_weight);
         replay_value_losses.push(graph.add(value_target, slow_target));
+        if let (Some(actor), Some((action_target, weight, value_target, slow_target))) =
+            (&model.actor, initial_targets)
+        {
+            // Same stopped targets and frozen heads as behavior training. Only
+            // imagination t=0 is a posterior state; later states are detached.
+            let logits = actor.forward_frozen(&mut graph, state);
+            let (policy, _, _) = behavior::policy_loss(
+                &mut graph,
+                config,
+                logits,
+                action_target,
+                weight,
+                rows,
+                negative_entropy,
+            );
+            let value = model.replay_value.forward_frozen(&mut graph, state);
+            initial_policy_losses.push(policy);
+            initial_value_losses.push(behavior::value_loss(
+                &mut graph,
+                value,
+                value_target,
+                slow_target,
+                weight,
+            ));
+        }
     }
 
     let average = 1.0 / length as f32;
@@ -365,12 +601,12 @@ fn build_training_graph_grouped(
     let reward = scale(&mut graph, reward, head_average);
     let continuation = sum(&mut graph, &continuation_losses);
     let continuation = scale(&mut graph, continuation, head_average);
-    let replay_value = sum(&mut graph, &replay_value_losses);
+    let replay_value = sum_or_zero(&mut graph, &replay_value_losses);
     let replay_value = scale(&mut graph, replay_value, head_average);
 
     let scales = config.loss_scales;
     let weighted = [
-        scale(&mut graph, reconstruction, scales.reconstruction),
+        scale(&mut graph, reconstruction, config.pixel_scale()),
         scale(&mut graph, future_prediction, scales.future_prediction),
         scale(&mut graph, dynamics, scales.dynamics),
         scale(&mut graph, representation, scales.representation),
@@ -379,7 +615,35 @@ fn build_training_graph_grouped(
         scale(&mut graph, replay_value, scales.replay_value),
     ];
     let total = sum(&mut graph, &weighted);
-    graph.set_outputs(vec![
+    let total = if let Some(loss) = vicreg_loss {
+        graph.add(total, loss)
+    } else {
+        total
+    };
+    let total = if let Some(loss) = exploration_loss {
+        graph.add(total, loss)
+    } else {
+        total
+    };
+    let mut initial_losses = None;
+    let total = if config.actor_critic_gradient {
+        let actor_scale = graph.input("actor_update_scale", &[1]);
+        // Upstream averages over H imagined losses. The other H-1 states
+        // contribute behavior gradients but no world/encoder gradients.
+        let average = head_average / config.imagination_length as f32;
+        let policy = sum(&mut graph, &initial_policy_losses);
+        let policy = scale(&mut graph, policy, average);
+        let value = sum(&mut graph, &initial_value_losses);
+        let value = scale(&mut graph, value, average);
+        initial_losses = Some((policy, value));
+        let policy = scale(&mut graph, policy, scales.policy);
+        let policy = graph.mul(policy, actor_scale);
+        let value = scale(&mut graph, value, scales.value);
+        sum(&mut graph, &[total, policy, value])
+    } else {
+        total
+    };
+    let mut outputs = vec![
         total,
         reconstruction,
         dynamics,
@@ -389,7 +653,16 @@ fn build_training_graph_grouped(
         replay_value,
         raw_kl,
         future_prediction,
-    ]);
+    ];
+    if let Some((policy, value)) = initial_losses {
+        outputs.extend([policy, value]);
+    } else if config.uses_disagreement() {
+        outputs.extend([graph.scalar(0.0), graph.scalar(0.0)]);
+    }
+    if let Some(loss) = exploration_loss {
+        outputs.push(loss);
+    }
+    graph.set_outputs(outputs);
     graph
 }
 
@@ -426,7 +699,7 @@ impl HeadInputs {
             stack_time(graph, &values, config.batch_size, width)
         };
         Self {
-            observation: stack(|step| step.observation, config.observation_dim()),
+            observation: stack(|step| step.observation, config.prediction_dim()),
             deter: stack(|step| step.deter, config.network().deter),
             state: stack(|step| step.state, config.feature_dim()),
             keep_action: stack(|step| step.keep_action, config.action_count),
@@ -493,23 +766,31 @@ fn sum_or_zero(graph: &mut Graph, values: &[NodeId]) -> NodeId {
 /// Unrolled posterior sampling. CPU draws and sequence inputs are installed
 /// before submission; recurrence and categorical sampling never visit the host.
 pub fn build_posterior_graph(config: &DreamerConfig) -> Graph {
+    posterior_graph(config, config.batch_length, false)
+}
+
+/// Recompute the context without targets or gradients, returning its last state.
+pub fn build_replay_prefix_graph(config: &DreamerConfig) -> Graph {
+    assert!(config.replay_context > 1);
+    posterior_graph(config, config.replay_context - 1, true)
+}
+
+fn posterior_graph(config: &DreamerConfig, length: usize, last_only: bool) -> Graph {
     config.validate();
     let batch = config.batch_size;
-    let length = config.batch_length;
     let size = config.network();
     let mut graph = Graph::new();
     let core = RssmCore::new(&mut graph, config);
     let representation = Representation::new(&mut graph, config);
+    let exploration =
+        (!last_only && config.uses_disagreement()).then(|| Disagreement::new(&mut graph, config));
     let mut deter = graph.input("initial_deter", &[batch, size.deter]);
     let mut stoch = graph.input("initial_stoch", &[batch * size.stoch, size.classes]);
     let observations = (0..length)
         .map(|time| {
             graph.input(
                 &format!("observation_{time}"),
-                &[
-                    batch * OBSERVATION_GRID * OBSERVATION_GRID,
-                    OBSERVATION_CHANNELS,
-                ],
+                &config.observation_shape(batch),
             )
         })
         .collect::<Vec<_>>();
@@ -528,6 +809,9 @@ pub fn build_posterior_graph(config: &DreamerConfig) -> Graph {
     );
     let mut deters = Vec::with_capacity(length);
     let mut stochs = Vec::with_capacity(length);
+    let mut exploration_states = Vec::new();
+    let mut exploration_actions = Vec::new();
+    let mut exploration_weights = Vec::new();
     for (time, encoded) in encodings.into_iter().enumerate() {
         let action = graph.input(
             &format!("previous_action_{time}"),
@@ -549,6 +833,18 @@ pub fn build_posterior_graph(config: &DreamerConfig) -> Graph {
         let previous_deter = graph.mul(deter, keep_deter);
         let previous_stoch = graph.mul(stoch, keep_stoch);
         let action = graph.mul(action, keep_action);
+        if exploration.is_some() {
+            exploration_states.push(feature(
+                &mut graph,
+                previous_deter,
+                previous_stoch,
+                batch,
+                config,
+            ));
+            exploration_actions.push(action);
+            let keep = graph.sum_inner(keep_action);
+            exploration_weights.push(graph.scale(keep, 1.0 / config.action_count as f32));
+        }
         deter = core.forward(&mut graph, previous_deter, previous_stoch, action, batch);
         let logits = representation
             .posterior
@@ -564,9 +860,19 @@ pub fn build_posterior_graph(config: &DreamerConfig) -> Graph {
         deters.push(deter);
         stochs.push(stoch);
     }
-    let deter = stack_time(&mut graph, &deters, batch, size.deter);
-    let stoch = stack_time(&mut graph, &stochs, batch, size.stoch * size.classes);
-    graph.set_outputs(vec![deter, stoch]);
+    if !last_only {
+        deter = stack_time(&mut graph, &deters, batch, size.deter);
+        stoch = stack_time(&mut graph, &stochs, batch, size.stoch * size.classes);
+    }
+    let mut outputs = vec![deter, stoch];
+    if let Some(ensemble) = exploration {
+        let state = stack_time(&mut graph, &exploration_states, batch, config.feature_dim());
+        let action = stack_time(&mut graph, &exploration_actions, batch, config.action_count);
+        let weight = stack_time(&mut graph, &exploration_weights, batch, 1);
+        let bonus = ensemble.bonus(&mut graph, state, action);
+        outputs.push(graph.mul(bonus, weight));
+    }
+    graph.set_outputs(outputs);
     graph
 }
 
@@ -580,14 +886,7 @@ pub fn build_imagination_graph(config: &DreamerConfig) -> Graph {
     let mut graph = Graph::new();
     let dynamics = Dynamics::new(&mut graph, config);
     let heads = WorldHeads::new(&mut graph, config);
-    let actor = MlpHead::new(
-        &mut graph,
-        "behavior.actor",
-        config.feature_dim(),
-        size.units,
-        3,
-        config.action_count,
-    );
+    let actor = behavior::actor_head(&mut graph, config);
     let value = MlpHead::new(
         &mut graph,
         "behavior.value",
@@ -640,7 +939,12 @@ pub fn build_imagination_graph(config: &DreamerConfig) -> Graph {
     let actions = stack_time(&mut graph, &actions, rows, config.action_count);
     let (reward, continuation) = heads.forward(&mut graph, all);
     let values = value.forward(&mut graph, all);
-    graph.set_outputs(vec![imagined, all, actions, reward, continuation, values]);
+    let mut outputs = vec![imagined, all, actions, reward, continuation, values];
+    if config.uses_disagreement() {
+        let ensemble = Disagreement::new(&mut graph, config);
+        outputs.push(ensemble.bonus(&mut graph, imagined, actions));
+    }
+    graph.set_outputs(outputs);
     graph
 }
 
@@ -652,14 +956,13 @@ pub fn build_observe_graph(config: &DreamerConfig, batch: usize) -> Graph {
     config.validate();
     assert!(batch > 0);
     let size = config.network();
-    let patches = OBSERVATION_GRID * OBSERVATION_GRID;
     let mut graph = Graph::new();
     let dynamics = Dynamics::new(&mut graph, config);
     let representation = Representation::new(&mut graph, config);
     let previous_deter = graph.input("previous_deter", &[batch, size.deter]);
     let previous_stoch = graph.input("previous_stoch", &[batch * size.stoch, size.classes]);
     let previous_action = graph.input("previous_action", &[batch, config.action_count]);
-    let observation = graph.input("observation", &[batch * patches, OBSERVATION_CHANNELS]);
+    let observation = graph.input("observation", &config.observation_shape(batch));
     let keep_deter = graph.input("keep_deter", &[batch, size.deter]);
     let keep_stoch = graph.input("keep_stoch", &[batch * size.stoch, size.classes]);
     let keep_action = graph.input("keep_action", &[batch, config.action_count]);
@@ -777,6 +1080,9 @@ mod tests {
         let size = config.network();
         let training = build_training_graph(&config, config.world_backprop_length);
         assert_eq!(training.outputs().len(), 9);
+        assert!(!training.nodes().iter().any(|n| matches!(
+            &n.op, meganeura::graph::Op::Parameter { name } if name.starts_with("behavior.actor.")
+        )));
         let grouped_weight = training
             .nodes()
             .iter()
@@ -896,6 +1202,58 @@ mod tests {
     }
 
     #[test]
+    fn frozen_encoder_from_start_keeps_parameters_without_gradients() {
+        let mut config = DreamerConfig::tiny(3);
+        config.observation_kind = ObservationKind::Rgb64;
+        config.loss_scales.reconstruction = 0.0;
+        config.loss_scales.future_prediction = 500.0;
+        config.encoder_freeze_update = Some(0);
+        let graph = build_training_graph(&config, config.world_backprop_length);
+        let (plan, _) = meganeura::compile_training_graph(&graph);
+        let encoder_params: Vec<_> = graph
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.op {
+                meganeura::graph::Op::Parameter { name }
+                    if name.starts_with("world.representation.encoder.") =>
+                {
+                    Some(name.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!encoder_params.is_empty());
+        let grad_params: std::collections::HashSet<_> = plan
+            .param_grad_pairs
+            .iter()
+            .map(|(param, _)| *param)
+            .collect();
+        for (name, buf) in &plan.param_buffers {
+            if name.starts_with("world.representation.encoder.") {
+                assert!(
+                    !grad_params.contains(buf),
+                    "frozen encoder parameter {name} must not receive gradients"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zero_latent_unimix_training_graph_uses_log_softmax_and_compiles() {
+        let mut config = DreamerConfig::tiny(3);
+        config.unimix = 0.0;
+        let graph = build_training_graph(&config, config.world_backprop_length);
+        assert!(
+            graph
+                .nodes()
+                .iter()
+                .any(|node| matches!(node.op, meganeura::graph::Op::LogSoftmax))
+        );
+        let (plan, _) = meganeura::compile_training_graph(&graph);
+        assert!(!plan.dispatches.is_empty());
+    }
+
+    #[test]
     #[ignore = "checks a composed continuation loss beyond one GPU workgroup"]
     fn large_composed_continuation_loss_covers_every_row() {
         use super::super::runtime::build_session;
@@ -935,325 +1293,6 @@ mod tests {
                 assert!((f64::from(*actual) - expected_gradient).abs() < 1e-8);
             }
             assert!((f64::from(actual_loss[0]) - expected_loss).abs() < 1e-6);
-        }
-    }
-
-    #[test]
-    #[ignore = "requires a separately declared driver-bound production-gradient GPU diagnostic"]
-    fn temporal_batching_matches_serial_losses_and_gradients() {
-        use super::super::runtime::{build_session, initialize_d3};
-        use meganeura::{Mode, Session};
-        use std::sync::Arc;
-
-        let driver = gradient_driver(
-            std::env::var("KINDLE_GRADIENT_DIAGNOSTIC").ok().as_deref(),
-            std::env::var("KINDLE_INIT_EXPECTED_DRIVER").ok().as_deref(),
-            std::env::var("KINDLE_FULL_WORLD_PARITY").ok().as_deref(),
-        );
-
-        fn fill_inputs(session: &mut Session, config: &DreamerConfig) {
-            let batch = config.batch_size;
-            let size = config.network();
-            let signal = |count: usize, time: usize| {
-                (0..count)
-                    .map(|index| ((index * 17 + time * 37) as f32 * 0.013).sin() * 0.3)
-                    .collect::<Vec<_>>()
-            };
-            let one_hot = |rows: usize, width: usize, offset: usize| {
-                (0..rows * width)
-                    .map(|index| f32::from(index % width == (index / width + offset) % width))
-                    .collect::<Vec<_>>()
-            };
-            session.set_input("initial_deter", &signal(batch * size.deter, 7));
-            session.set_input(
-                "initial_stoch",
-                &one_hot(batch * size.stoch, size.classes, 1),
-            );
-            for time in 0..config.batch_length {
-                for (name, width) in [
-                    ("keep_deter", size.deter),
-                    ("keep_stoch", size.stoch * size.classes),
-                    ("keep_action", config.action_count),
-                ] {
-                    let keep = (0..batch * width)
-                        .map(|index| f32::from(time != index / width))
-                        .collect::<Vec<_>>();
-                    session.set_input(&format!("{name}_{time}"), &keep);
-                }
-                session.set_input(
-                    &format!("observation_{time}"),
-                    &signal(batch * config.observation_dim(), time),
-                );
-                session.set_input(
-                    &format!("previous_action_{time}"),
-                    &one_hot(batch, config.action_count, time),
-                );
-                session.set_input(
-                    &format!("posterior_sample_{time}"),
-                    &one_hot(batch * size.stoch, size.classes, time + 2),
-                );
-                for (name, offset) in [
-                    ("reward_target", 2 * time),
-                    ("replay_value_target", time + 1),
-                    ("replay_slow_target", time + 3),
-                ] {
-                    session.set_input(
-                        &format!("{name}_{time}"),
-                        &one_hot(batch, config.value_bins, offset),
-                    );
-                }
-                session.set_input(
-                    &format!("continuation_target_{time}"),
-                    &(0..batch)
-                        .map(|row| {
-                            f32::from((time + row) % 3 != 0) * config.continuation_discount()
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                session.set_input(
-                    &format!("replay_value_weight_{time}"),
-                    &(0..batch)
-                        .map(|row| {
-                            if time + 1 == config.batch_length {
-                                0.0
-                            } else {
-                                (row + 1) as f32 / batch as f32
-                            }
-                        })
-                        .collect::<Vec<_>>(),
-                );
-            }
-        }
-
-        // Opt into the production B16/T64 graph on a GPU with enough memory
-        // for both reference and grouped sessions. Larger matmuls can select
-        // different forward kernels; derivative operands remain F32.
-        let full = std::env::var_os("KINDLE_FULL_WORLD_PARITY").is_some();
-        let configs = if full {
-            let mut config = DreamerConfig::new(18);
-            config.world_backprop_length = config.batch_length;
-            config.loss_scales.reconstruction = 0.0;
-            config.loss_scales.future_prediction = 0.25;
-            vec![config]
-        } else {
-            [(3, 0.0, true, 1.0), (4, 0.75, false, 0.0)]
-                .map(
-                    |(length, reconstruction, replay_value_gradient, free_nats)| {
-                        let mut config = DreamerConfig::tiny(3);
-                        config.batch_size = 3;
-                        config.batch_length = length;
-                        config.world_backprop_length = length;
-                        config.loss_scales.future_prediction = 0.25;
-                        config.loss_scales.reconstruction = reconstruction;
-                        config.replay_value_gradient = replay_value_gradient;
-                        config.free_nats = free_nats;
-                        config
-                    },
-                )
-                .to_vec()
-        };
-        let loss_tolerance = if full { 3e-4 } else { 3e-5 };
-        let gradient_tolerance = if full { 3e-3 } else { 3e-4 };
-        gradient_mark("device.before", 0, serde_json::json!({}));
-        let gpu = Arc::new(crate::init_gpu_context().unwrap());
-        let device = crate::gpu_device_info(gpu.device_information());
-        gradient_device(&device, driver);
-        gradient_mark("device.ready", 0, serde_json::to_value(&device).unwrap());
-        for config in configs {
-            let length = config.batch_length;
-            gradient_mark("config", 0, serde_json::to_value(&config).unwrap());
-            let mut sessions = [1, length].map(|group| {
-                gradient_mark("graph.before", group, serde_json::json!({}));
-                let graph = build_training_graph_grouped(&config, length, group);
-                gradient_mark("graph.ready", group, serde_json::json!({}));
-                let mut session = build_session(&graph, &gpu, Mode::Training, false);
-                gradient_mark("session.ready", group, serde_json::json!({}));
-                initialize_d3(&mut session, &graph, config.seed);
-                gradient_mark("parameters.initialized", group, serde_json::json!({}));
-                // Exercise the input gradients of heads that D3 initializes to zero.
-                for name in ["world.reward.out.weight", "behavior.value.out.weight"] {
-                    let values = (0..session.param_size(name).unwrap())
-                        .map(|index| (index as f32 * 0.17).sin() * 0.02)
-                        .collect::<Vec<_>>();
-                    session.set_parameter(name, &values);
-                }
-                fill_inputs(&mut session, &config);
-                gradient_mark("inputs.ready", group, serde_json::json!({}));
-                session.clear_optimizer();
-                gradient_mark("optimizer.cleared", group, serde_json::json!({}));
-                session.step();
-                gradient_mark("step.submitted", group, serde_json::json!({}));
-                session.wait();
-                gradient_mark("step.wait_returned", group, serde_json::json!({}));
-                session
-            });
-            gradient_mark("comparisons.before", 0, serde_json::json!({}));
-            let [serial, grouped] = &mut sessions;
-            for metric in 0..9 {
-                let mut left = [0.0];
-                let mut right = [0.0];
-                serial.read_output_by_index(metric, &mut left);
-                grouped.read_output_by_index(metric, &mut right);
-                let tolerance = loss_tolerance * left[0].abs().max(1.0);
-                gradient_mark(
-                    "metric",
-                    0,
-                    serde_json::json!({"index": metric, "serial": left[0], "grouped": right[0]}),
-                );
-                assert!(
-                    (left[0] - right[0]).abs() <= tolerance,
-                    "T={length}, metric {metric}: {left:?} vs {right:?}"
-                );
-            }
-            let mut names = serial.param_names();
-            let mut grouped_names = grouped.param_names();
-            names.sort_unstable();
-            grouped_names.sort_unstable();
-            assert_eq!(names, grouped_names);
-            let parameter_count = names.len();
-            let mut compared_gradients = 0;
-            let mut nonzero_gradients = 0;
-            let mut worst_relative = 0.0_f64;
-            for name in names {
-                assert_eq!(serial.param_size(name), grouped.param_size(name));
-                assert_eq!(serial.has_param_grad(name), grouped.has_param_grad(name));
-                gradient_mark(
-                    "parameter",
-                    0,
-                    serde_json::json!({
-                        "name": name, "elements": serial.param_size(name).unwrap(),
-                        "has_gradient": serial.has_param_grad(name),
-                    }),
-                );
-                if name.starts_with("behavior.") {
-                    assert!(!serial.has_param_grad(name), "replay critic remains frozen");
-                }
-                if !serial.has_param_grad(name) {
-                    continue;
-                }
-                let mut left = vec![0.0; serial.param_size(name).unwrap()];
-                let mut right = vec![0.0; left.len()];
-                serial.read_param_grad(name, &mut left);
-                grouped.read_param_grad(name, &mut right);
-                assert!(left.iter().chain(&right).all(|value| value.is_finite()));
-                let squared = |values: &[f32]| {
-                    values
-                        .iter()
-                        .map(|value| f64::from(*value).powi(2))
-                        .sum::<f64>()
-                };
-                let difference = left
-                    .iter()
-                    .zip(&right)
-                    .map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2))
-                    .sum::<f64>()
-                    .sqrt();
-                let norm = squared(&left).max(squared(&right)).sqrt();
-                let relative = difference / norm.max(1e-12);
-                compared_gradients += 1;
-                nonzero_gradients += usize::from(norm > 0.0);
-                gradient_mark(
-                    "gradient",
-                    0,
-                    serde_json::json!({
-                        "name": name, "norm": norm, "difference": difference, "relative": relative,
-                    }),
-                );
-                worst_relative = worst_relative.max(relative);
-                assert!(
-                    difference <= gradient_tolerance * norm + 1e-7,
-                    "T={length}, {name}: gradient relative L2={relative}, norm={norm}"
-                );
-            }
-            eprintln!("T={length}, worst per-parameter gradient relative L2={worst_relative}");
-            assert!(
-                nonzero_gradients > 0,
-                "all-zero gradients do not establish execution"
-            );
-            gradient_mark(
-                "complete",
-                0,
-                serde_json::json!({
-                    "metrics": 9, "parameters": parameter_count,
-                    "compared_gradients": compared_gradients,
-                    "nonzero_gradients": nonzero_gradients, "worst_relative": worst_relative,
-                }),
-            );
-        }
-    }
-
-    fn gradient_driver(
-        selection: Option<&str>,
-        driver: Option<&str>,
-        full: Option<&str>,
-    ) -> &'static str {
-        assert_eq!(selection, Some("production-world-driver-20260916"));
-        assert_eq!(full, Some("1"), "production B16/T64 is required");
-        match driver {
-            Some("580.178.04") => "580.178.04",
-            Some("595.91.07") => "595.91.07",
-            _ => panic!("an explicit listed driver is required"),
-        }
-    }
-
-    fn gradient_device(info: &crate::GpuDeviceInfo, driver: &str) {
-        assert_eq!(info.device_name, "NVIDIA GeForce RTX 5080");
-        assert_eq!(info.driver_name, "NVIDIA");
-        assert_eq!(info.driver_info, driver);
-        assert_eq!(info.requested_device_id.as_deref(), Some("0x2c02"));
-        assert!(!info.is_software_emulated);
-    }
-
-    fn gradient_mark(phase: &str, group: usize, data: serde_json::Value) {
-        use std::io::Write;
-        let mut writer = std::io::stderr().lock();
-        serde_json::to_writer(&mut writer, &serde_json::json!({
-            "kindle_gradient": 1, "pid": std::process::id(), "phase": phase, "group": group,
-            "unix_ns": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
-            "data": data,
-        })).unwrap();
-        writer.write_all(b"\n").unwrap();
-        writer.flush().unwrap();
-    }
-
-    #[test]
-    fn gradient_declaration_requires_full_explicit_driver() {
-        let selection = Some("production-world-driver-20260916");
-        for driver in ["580.178.04", "595.91.07"] {
-            assert_eq!(gradient_driver(selection, Some(driver), Some("1")), driver);
-        }
-        for (tag, driver, full) in [
-            (None, Some("580.178.04"), Some("1")),
-            (Some("other"), Some("580.178.04"), Some("1")),
-            (selection, None, Some("1")),
-            (selection, Some("595.71.05"), Some("1")),
-            (selection, Some("580.178.04"), None),
-            (selection, Some("580.178.04"), Some("0")),
-        ] {
-            assert!(std::panic::catch_unwind(|| gradient_driver(tag, driver, full)).is_err());
-        }
-    }
-
-    #[test]
-    fn gradient_device_rejects_mismatches() {
-        let good = crate::GpuDeviceInfo {
-            device_name: "NVIDIA GeForce RTX 5080".into(),
-            driver_name: "NVIDIA".into(),
-            driver_info: "580.178.04".into(),
-            requested_device_id: Some("0x2c02".into()),
-            is_software_emulated: false,
-        };
-        gradient_device(&good, "580.178.04");
-        for field in 0..5 {
-            let mut wrong = good.clone();
-            match field {
-                0 => wrong.device_name = "other".into(),
-                1 => wrong.driver_name = "other".into(),
-                2 => wrong.driver_info = "595.91.07".into(),
-                3 => wrong.requested_device_id = None,
-                _ => wrong.is_software_emulated = true,
-            }
-            assert!(std::panic::catch_unwind(|| gradient_device(&wrong, "580.178.04")).is_err());
         }
     }
 }

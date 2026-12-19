@@ -18,8 +18,6 @@ import gymnasium as gym
 import numpy as np
 from PIL import Image
 
-import kindle
-from kindle._reward_probe import RewardProbe
 
 
 MODEL_SIZES = ("1m", "12m", "25m", "50m", "100m", "200m")
@@ -61,13 +59,18 @@ def sha256_file(path: str | Path) -> str:
 
 def checkpoint_identity(path: str | Path) -> dict:
     checkpoint = Path(path)
+    tensors = {
+        name: sha256_file(checkpoint / f"{name}.safetensors")
+        for name in ("world", "behavior", "slow_value")
+    }
+    for optional in ("policy_ema", "world_ema"):
+        ema_path = checkpoint / f"{optional}.safetensors"
+        if ema_path.exists():
+            tensors[optional] = sha256_file(ema_path)
     return {
         "path": str(checkpoint.resolve()),
         "metadata_sha256": sha256_file(checkpoint / "metadata.json"),
-        "tensor_sha256": {
-            name: sha256_file(checkpoint / f"{name}.safetensors")
-            for name in ("world", "behavior", "slow_value")
-        },
+        "tensor_sha256": tensors,
     }
 
 
@@ -182,6 +185,9 @@ class DreamerAtariPreprocessing(gym.Wrapper):
 
 
 def main() -> None:
+    import kindle
+    from kindle._reward_probe import RewardProbe
+
     gym.register_envs(ale_py)
     parser = argparse.ArgumentParser()
     parser.add_argument("encoder_checkpoint")

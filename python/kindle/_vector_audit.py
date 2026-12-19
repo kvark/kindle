@@ -11,7 +11,8 @@ from ._exploration import EXPLORATION_PROTOCOL, PersistentExploration
 
 
 VECTOR_PROTOCOL = "kindle-vector-v2"
-EPISODE_EVALUATION_PROTOCOL = "kindle-vector-v4"
+EPISODE_EVALUATION_PROTOCOL = "kindle-vector-v5"
+EPISODE_EVALUATION_PROTOCOLS = ("kindle-vector-v4", EPISODE_EVALUATION_PROTOCOL)
 
 
 def episode_summary(episodes):
@@ -54,8 +55,10 @@ def audit(path):
     with Path(path).open() as source:
         header = json.loads(next(source))
         check(header["event"] == "run_start" and header["protocol"] in (
-            "kindle-vector-v1", VECTOR_PROTOCOL, EXPLORATION_PROTOCOL, EPISODE_EVALUATION_PROTOCOL), "unknown vector protocol")
+            "kindle-vector-v1", VECTOR_PROTOCOL, EXPLORATION_PROTOCOL, *EPISODE_EVALUATION_PROTOCOLS), "unknown vector protocol")
         count, config = header["num_envs"], header["config"]
+        check(config.get("observation_kind", "features") in ("features", "rgb32", "rgb48", "rgb64", "rgb96"),
+              "unknown observation geometry")
         check(type(count) is int and count > 0, "invalid stream count")
         check(type(header["steps"]) is int and header["steps"] > 0 and header["steps"] % count == 0, "invalid action budget")
         check(len(header["environment_seeds"]) == count and len(set(header["environment_seeds"])) == count, "environment seed identifiers must be distinct")
@@ -70,8 +73,20 @@ def audit(path):
             check(type(header.get("sticky_actions")) in (int, float)
                   and header["sticky_actions"] in (0.0, 0.25), "invalid sticky action probability")
         check(header["mode"] in ("train", "evaluate_sample", "evaluate_greedy"), "unknown action mode")
+        if "action_temperature" in header:
+            temperature = header["action_temperature"]
+            check(type(temperature) in (int, float) and math.isfinite(temperature)
+                  and 2**-126 <= temperature <= float.fromhex('0x1.fffffep+127'),
+                  "invalid action temperature")
+            check(header["mode"] == "evaluate_sample" and header.get("restored_checkpoint") is not None,
+                  "action temperature requires sampled frozen restore")
+        if "action_unimix" in header:
+            unimix = header["action_unimix"]
+            check(type(unimix) in (int, float) and 0 <= unimix < 1, "invalid action unimix")
+            check(header["mode"] == "evaluate_sample" and header.get("restored_checkpoint") is not None,
+                  "action unimix requires sampled frozen restore")
         episode_target = None
-        if header["protocol"] == EPISODE_EVALUATION_PROTOCOL:
+        if header["protocol"] in EPISODE_EVALUATION_PROTOCOLS:
             episode_target = header["evaluation_episodes_per_stream"]
             check(type(episode_target) is int and episode_target > 0, "invalid episode budget")
             check(header["mode"] != "train" and header.get("restored_checkpoint") is not None,
@@ -82,6 +97,12 @@ def audit(path):
             check(type(config[field]) is int and config[field] > 0, f"invalid {field}")
         require_numbers(config["train_ratio"])
         check(config["train_ratio"] >= 0, "invalid train ratio")
+        life_terminals = header.get("life_loss_terminal_kind")
+        check(life_terminals is None or (life_terminals == "raw-frame-life-loss-episode-end-v1"
+              and header["mode"] == "train" and header.get("restored_checkpoint") is None)
+              or (life_terminals == "raw-frame-life-loss-belief-reset-v1"
+                  and header["mode"] != "train" and header.get("restored_checkpoint") is not None),
+              "invalid life-terminal protocol")
         exploration = None
         if header["protocol"] == EXPLORATION_PROTOCOL:
             check(header["mode"] == "train", "frozen evaluation cannot contain exploration overrides")
@@ -108,14 +129,19 @@ def audit(path):
         episode_returns = [0.0] * count
         total_rewards = [0.0] * count
         episode_counts = [0] * count
+        natural_episode_counts = [0] * count
+        natural_budget = header["protocol"] == EPISODE_EVALUATION_PROTOCOL
+        budget_counts = natural_episode_counts if natural_budget else episode_counts
         last_frames = [0] * count
         last_flags = None
         final = None
         completed = []
+        pending_life = []
 
         def push(stream):
             if len(replay) == config["replay_capacity"]:
-                replay_lengths[replay.popleft()] -= 1
+                oldest = replay.popleft()
+                replay_lengths[oldest] -= 1
             replay.append(stream)
             replay_lengths[stream] += 1
 
@@ -126,20 +152,33 @@ def audit(path):
             event = json.loads(line)
             check(final is None, "events after run_end")
             kind = event["event"]
+            if pending_life and kind != "learner":
+                # The stored episode restarts on the same frame after that tick's updates.
+                for stream in pending_life:
+                    push(stream)
+                pending_life.clear()
             if kind == "transition":
                 settled()
-                check(episode_target is None or min(episode_counts) < episode_target,
+                check(episode_target is None or min(budget_counts) < episode_target,
                       "actions after episode budget was reached")
                 actions += count
                 check(event["run_step"] == actions and event["vector_tick"] == actions // count, "vector/action counter mismatch")
                 for field in ("actions", "rewards", "stored_rewards", "terminated", "truncated", "executed_action_frames"):
                     check(len(event[field]) == count, f"wrong {field} batch length")
+                if life_terminals:
+                    flags = event.get("life_terminals")
+                    check(isinstance(flags, list) and len(flags) == count and all(type(value) is bool for value in flags),
+                          "invalid life-terminal flags")
+                    check(not any(life and (terminal or truncated) for life, terminal, truncated
+                                  in zip(flags, event["terminated"], event["truncated"])),
+                          "life terminal on a game boundary")
+                else:
+                    check("life_terminals" not in event, "undeclared life terminals")
                 if exploration:
-                    expected_overrides = exploration.actions()
                     overrides = event["action_overrides"]
                     check(isinstance(overrides, list) and len(overrides) == count, "wrong action override batch")
                     check(all(action is None or type(action) is int for action in overrides), "invalid action override type")
-                    check(overrides == expected_overrides, "exploration action history differs")
+                    check(overrides == exploration.actions(), "exploration action history differs")
                 else:
                     check("action_overrides" not in event, "undeclared action overrides")
                 for stream in range(count):
@@ -161,6 +200,8 @@ def audit(path):
                     episode_returns[stream] += reward
                     total_rewards[stream] += reward
                     push(stream)
+                    if life_terminals and event["life_terminals"][stream]:
+                        pending_life.append(stream)
                     if started:
                         credit = f32(credit + credit_per_action)
                     if terminal or truncated:
@@ -191,6 +232,7 @@ def audit(path):
                 check((event["terminated"], event["truncated"]) == (last_flags[0][stream], last_flags[1][stream]), "episode flags mismatch")
                 pending_episodes.remove(stream)
                 episode_counts[stream] += 1
+                natural_episode_counts[stream] += event["terminated"] and not event["truncated"]
                 episode_lengths[stream] = 0
                 episode_returns[stream] = 0.0
                 completed.append(event)
@@ -212,6 +254,9 @@ def audit(path):
                 check(event["training_debt"] == credit, "lost or invented training credit")
                 for field, expected in (("executed_action_frames", last_frames), ("total_rewards", total_rewards), ("episode_counts", episode_counts), ("partial_returns", episode_returns), ("partial_lengths", episode_lengths)):
                     check(event[field] == expected, f"{field} ledger mismatch")
+                if natural_budget:
+                    check(event["natural_episode_counts"] == natural_episode_counts,
+                          "natural episode ledger mismatch")
                 require_numbers(event["stage_seconds"])
                 if exploration:
                     check(event["overridden_actions"] == exploration.overridden_actions
@@ -226,7 +271,7 @@ def audit(path):
                 if kind == "run_end":
                     final = event
                     if episode_target is not None:
-                        expected_reason = ("episode_budget_complete" if min(episode_counts) >= episode_target
+                        expected_reason = ("episode_budget_complete" if min(budget_counts) >= episode_target
                                            else "action_cap_reached")
                         check(final["reason"] in (expected_reason, "interrupted"), "wrong episode-budget stop reason")
                         check(actions <= header["steps"] and (final["reason"] != "action_cap_reached"
@@ -237,7 +282,8 @@ def audit(path):
                     check(final["learner_updates"] == updates, "final counts mismatch")
             elif kind == "checkpoint":
                 settled()
-                check(episode_target is None, "episode-budget evaluation wrote a checkpoint")
+                check(episode_target is None or header.get("frozen_checkpoint_export") is True,
+                      "undeclared episode-budget checkpoint export")
                 check(event["run_step"] == actions and event["learner_step"] == header["starting_learner_step"] + updates, "checkpoint counters mismatch")
             else:
                 raise ValueError(f"unknown event {kind}")
@@ -262,6 +308,7 @@ def audit(path):
             overridden_actions=exploration.overridden_actions, exploration_ledger_verified=True)
             if exploration else {})
         evaluation_result = (dict(evaluation_episodes_per_stream=episode_target,
+            **(dict(evaluation_episode_kind="natural") if natural_budget else {}),
             episode_budget_complete=final["reason"] == "episode_budget_complete",
             action_cap_reached=actions == header["steps"]) if episode_target is not None else {})
         return dict(path=str(path), protocol=header["protocol"], actions=actions, updates=updates, num_envs=count,
