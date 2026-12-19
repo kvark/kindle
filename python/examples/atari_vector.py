@@ -191,6 +191,8 @@ def main():
                         help="fresh CDP: learner update from which every learning rate is multiplied by --learning-rate-drop-factor")
     parser.add_argument("--learning-rate-drop-factor", type=float,
                         help="fresh CDP: factor in (0, 1) applied from --learning-rate-drop-update")
+    parser.add_argument("--encoder-learning-rate-drop-factor", type=float,
+                        help="fresh CDP: additional live-encoder multiplier in (0, 1) applied from --learning-rate-drop-update")
     parser.add_argument("--actor-entropy-drop-update", type=int,
                         help="fresh CDP: learner update from which the actor entropy scale is multiplied by --actor-entropy-drop-factor")
     parser.add_argument("--actor-entropy-drop-factor", type=float,
@@ -357,7 +359,7 @@ def main():
         "--behavior-learning-rate", "--replay-value-scale", "--continuation-scale", "--reward-scale",
         "--representation-scale", "--dynamics-scale", "--discount-horizon", "--return-lambda",
         "--encoder-learning-rate", "--encoder-freeze-update", "--learning-rate-drop-update",
-        "--learning-rate-drop-factor", "--actor-entropy-drop-update", "--actor-entropy-drop-factor",
+        "--learning-rate-drop-factor", "--encoder-learning-rate-drop-factor", "--actor-entropy-drop-update", "--actor-entropy-drop-factor",
         "--acting-drop-update", "--acting-temperature", "--acting-unimix", "--dynamics-learning-rate",
         "--cdp", "--cdp-centered", "--cdp-spatial", "--cdp-vicreg-variance", "--cdp-vicreg-covariance",
         "--cdp-target-ema-rate", "--cdp-scale", "--disagreement-scale", "--policy-ema-rate", "--world-ema-rate", "--training-precision",
@@ -405,6 +407,11 @@ def main():
     if args.learning_rate_drop_update is not None:
         if not args.cdp or args.learning_rate_drop_update < 1 or not 0 < args.learning_rate_drop_factor < 1:
             parser.error("the learning-rate drop requires fresh CDP, a positive update and a factor in (0, 1)")
+    if args.encoder_learning_rate_drop_factor is not None:
+        if (args.learning_rate_drop_update is None
+                or not math.isfinite(args.encoder_learning_rate_drop_factor)
+                or not 0 < args.encoder_learning_rate_drop_factor < 1):
+            parser.error("encoder-learning-rate-drop-factor requires --learning-rate-drop-update and a factor in (0, 1)")
     if (args.actor_entropy_drop_update is None) != (args.actor_entropy_drop_factor is None):
         parser.error("actor-entropy-drop-update and actor-entropy-drop-factor are set together")
     if args.actor_entropy_drop_update is not None:
@@ -433,6 +440,8 @@ def main():
         if args.learning_rate_drop_update is not None:
             cdp_rates["learning_rate_drop_update"] = args.learning_rate_drop_update
             cdp_rates["learning_rate_drop_factor"] = args.learning_rate_drop_factor
+        if args.encoder_learning_rate_drop_factor is not None:
+            cdp_rates["encoder_learning_rate_drop_factor"] = args.encoder_learning_rate_drop_factor
         if args.actor_entropy_drop_update is not None:
             cdp_rates["actor_entropy_drop_update"] = args.actor_entropy_drop_update
             cdp_rates["actor_entropy_drop_factor"] = args.actor_entropy_drop_factor

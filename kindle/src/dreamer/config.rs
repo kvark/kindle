@@ -290,6 +290,11 @@ pub struct DreamerConfig {
     /// Factor in (0, 1) applied from `learning_rate_drop_update`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub learning_rate_drop_factor: Option<f32>,
+    /// Optional additional multiplier in (0, 1) applied to the live encoder
+    /// from `learning_rate_drop_update` onward so the encoder settles gently
+    /// on a slower timescale while remaining unfrozen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoder_learning_rate_drop_factor: Option<f32>,
     /// Learner step from which the actor's entropy coefficient is
     /// multiplied by `actor_entropy_drop_factor`. With a schedule the
     /// coefficient is a graph input instead of a constant. Requires the
@@ -399,6 +404,7 @@ impl DreamerConfig {
             encoder_freeze_update: None,
             learning_rate_drop_update: None,
             learning_rate_drop_factor: None,
+            encoder_learning_rate_drop_factor: None,
             actor_entropy_drop_update: None,
             actor_entropy_drop_factor: None,
             acting_drop_update: None,
@@ -832,6 +838,19 @@ impl DreamerConfig {
             return Err(
                 "learning_rate_drop_update must be positive and learning_rate_drop_factor in (0, 1), set together"
                     .into(),
+            );
+        }
+        if self
+            .encoder_learning_rate_drop_factor
+            .is_some_and(|factor| !(factor.is_finite() && factor > 0.0 && factor < 1.0))
+        {
+            return Err("encoder_learning_rate_drop_factor must be finite and in (0, 1)".into());
+        }
+        if self.encoder_learning_rate_drop_factor.is_some()
+            && self.learning_rate_drop_update.is_none()
+        {
+            return Err(
+                "encoder_learning_rate_drop_factor requires learning_rate_drop_update".into(),
             );
         }
         if self.actor_entropy_drop_update.is_some() != self.actor_entropy_drop_factor.is_some()
