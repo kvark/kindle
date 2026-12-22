@@ -109,6 +109,19 @@ reports above name some of those tools, which stay in Git at
 in every learner report, transition and checkpoint tensor, and `E17`'s
 sampled cell on cohort 4000039143 repeats game for game.
 
+**The live-encoder runs (December 16 to 20, a Gemini session under
+`NEON-PLAN.md`).** The user asked for the level without a transplanted
+or frozen encoder and without offline averaging. Pong and Boxing pass
+with 24 of 24 wins each (sampled means 15.17 and 97.04 at 400,000
+actions). Breakout does not: `N21` to `N27` pass the wall in 81, 86,
+114, 145, 123, 108 and 135 of 288 sampled games on fresh cohorts, and
+the three runs of the best configuration are one level at 46.6%. The
+gap to `E15`/`E17` is survival late in the first wall, not pace
+([report](results/2026-12-22-neon-live-encoder-runs.md)). On December 22
+the user handed the work to Claude; two arms from `N27`'s last
+checkpoint test the late step size and the encoder's drift
+([declaration](experiments/2026-12-22-neon-late-phase-arms.md)).
+
 
 ## Breakout ledger, November 10 to December 11
 

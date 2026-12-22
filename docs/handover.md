@@ -297,7 +297,8 @@ still load, but new learners are not byte-comparable to the fork's qualifiers.
 Only the user merges PRs. Cargo fetches the dependency revisions without sibling
 checkouts or old absolute paths. The prior handover verified329 library source files
 against the measured implementation and passed CPU workspace/Python compilation.
-`tools/handover/verify_sources.py` and its manifest preserve the source receipt
+`tools/handover/verify_sources.py` and its manifest (removed from the tree on
+December 16, kept in Git at `7afbc3d9`) preserve the source receipt
 and eight explicit cleanup differences: Rust formatting, actual dependency
 revision reporting, and two stale CPU test repairs. Learning operations and
 checkpoint architecture validation are unchanged. A separate Meganeura
@@ -316,7 +317,8 @@ git clone --branch phase2-levjepa-evaluation https://github.com/kvark/kindle.git
 cd kindle
 python3 -m venv python/.venv
 . python/.venv/bin/activate
-python -m pip install -r tools/handover/requirements.txt
+git show 7afbc3d9:tools/handover/requirements.txt > /tmp/kindle-requirements.txt
+python -m pip install -r /tmp/kindle-requirements.txt
 cd python
 maturin develop --release --locked
 cd ..

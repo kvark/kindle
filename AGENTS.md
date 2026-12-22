@@ -18,12 +18,12 @@ available. Only the user merges PRs; commits and pushes are allowed.
 - [GPU incident](docs/results/2026-10-23-cdp-context64-gpu-fault.md):
   initialization failures on the original machine and their limits.
 
-## Current work — December 13
+## Current work — December 22
 
 This section is the state, the rules and the pointers. The ledger it
 replaces (every run, test and reading from November 10 to December 11,
-1,700 lines) is in the [roadmap](docs/kindle_single_life_dreamer_plan.md#breakout-ledger-november-10-to-december-11)
-and in this file's history at `217e7e58`. Put new results in
+1,700 lines) is in the roadmap at `7afbc3d9` and in this file's history
+at `217e7e58`. Put new results in
 `docs/results`, the roadmap and PR31; keep this section short.
 
 ### Build
@@ -39,9 +39,13 @@ expert imitation, the actor and target variants, open-loop and prior
 supervision, two-frame, crop and 128/160 inputs, BF16, the video
 encoder, JAX-parity references, closed diagnostics); the tree keeps
 the recipe's path and the options the other games used, and the
-removed code stays in Git at `f8716112`. The installed extension is
-the build of `af45dbec` (sha256 prefix `689ccccf`); with the pinned
-pruned driver `atari_vector_d.py` in the acting root it repeats `E15`'s
+removed code stays in Git at `f8716112`. **The installed extension
+is the build of `8132c691`** (sha256 prefix `65052a66`, copy in
+`native-backup-8132c691/` under `/x/Temp/kindle-neon-20261216`), which
+carries the `NEON-PLAN` training changes: it is not checked against
+`E15`/`E17`. To reproduce those, rebuild `af45dbec` (`689ccccf`, no copy
+kept); with the pinned driver `atari_vector_d.py` in the acting root
+that build repeats `E15`'s
 32,768-action smoke in every learner report, transition and tensor and
 `E17`'s cell on cohort 4000039143 game for game (`queue-87`/`queue-88`,
 `scratch-scripts/bootcheck88.py`, `analysis/bootcheck88.txt`). The
@@ -189,8 +193,7 @@ of the cohorts 73 of 144; no game cut below 864):
   much of the level in sampled play
   ([report](docs/results/2026-12-13-breakout-entropy-cut-second-seed.md)).
   **The Breakout agent is now this recipe** (`queue-84.json`'s command
-  and the seven-checkpoint mean). Nothing is running; no successor is
-  declared.
+  and the seven-checkpoint mean).
 - **A single mean's 288-game count spreads more than its game count**
   ([control](docs/results/2026-12-12-breakout-mean-checkpoint-count-control.md)):
   means sharing five or six checkpoints read 162 and 193 (`Q13`) and
@@ -200,6 +203,32 @@ of the cohorts 73 of 144; no game cut below 864):
   7.62, bar 7.81). The extra spread of a difference is about 17 games
   beside the 12 from the counts, so seed 13007's 6-point shortfall
   above is not firm.
+
+### The live-encoder track (`NEON-PLAN.md`)
+
+A second goal beside the met gate, set by the user on December 16 for a
+Gemini session and handed to Claude on December 22: the gate from one run
+from random initialization, the encoder never frozen or transplanted, read
+from a single checkpoint in sampled play. **Not reached**
+([report](docs/results/2026-12-22-neon-live-encoder-runs.md); root
+`/x/Temp/kindle-neon-20261216`):
+
+- Pong 24/24 wins (mean 15.17) and Boxing 24/24 (97.04) at 400,000
+  actions, one learner each.
+- Breakout: `N21` to `N27` pass the wall in 81, 86, 114, 145, 123, 108 and
+  135 of 288 games. `N24`, `N25` and `N27` share one configuration (EMA
+  target encoder .002, VICReg .2/.01, shadow EMA of world and policy):
+  46.6%, one level. The encoder no longer collapses, and the shadow EMA
+  does the work of the seven-checkpoint mean.
+- The gap to `E15`/`E17` is survival between 300 and 431 points: 1.94 lives
+  lost per 1,000 actions against 1.64 to 1.67, at the same scoring pace.
+  Read this rate beside the count; it separates agents more steadily.
+- Closed: longer runs (`N25`), sharper play (temperature .1) and own-play
+  data collection (`N27`).
+- Running since December 22: `queue-29-arms.json`, two arms from `N27`'s
+  6.4M checkpoint, a further learning-rate cut (`L`) and a frozen own
+  encoder (`F`)
+  ([declaration](docs/experiments/2026-12-22-neon-late-phase-arms.md)).
 
 ### What each lever did
 
@@ -260,7 +289,8 @@ December 11).
 - Runs with the same command up to a change are exact twins to that
   point; a restored agent is not a twin of a fresh one.
 - Seeds used: 22003, 1009 and 6007 (development), 5011 (held-out, used
-  in development), 8017, 9029, 13007, 15013, 17011. Take never-used cohorts for a
+  in development), 8017, 9029, 13007, 15013, 17011, 19001 to 19019, 21011,
+  23003, 25013, 27007, 29009, 31013, 33017, 33018. Take never-used cohorts for a
   gate reading (the queue files list the ones used).
 
 ### GPU and host
@@ -359,7 +389,7 @@ December 11).
   `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
   description is limited to 65,536 characters, so keep its status
   section current in place (last text sent:
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261215.md`).
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261222.md`).
 
 ### World-model track and parked work
 
@@ -417,9 +447,9 @@ The **five-game goal is unfinished**:
 
 | Game | Retained evidence | Remaining limitation |
 |---|---|---|
-| [Boxing](docs/results/2026-10-25-cdp-cheap-boxing.md) |1M32:76.833/79.167,two learners with24/24 wins,in28m22s/28m13s|Both pass; broad reliability open|
+| [Boxing](docs/results/2026-10-25-cdp-cheap-boxing.md) |1M32:76.833/79.167,two learners with24/24 wins,in28m22s/28m13s; [live 12M64/R32](docs/results/2026-12-22-neon-live-encoder-runs.md), 400k actions: sampled 97.04, 24/24 wins, one learner, 60m|Both pass; broad reliability open|
 | [Freeway](docs/results/2026-10-25-cdp-cheap-freeway.md) |Aided1M32:31.042/32.000,two learners with24/24 successes,in28m17s/28m50s|Aid off during evaluation; broad reliability open|
-| [Pong](docs/results/2026-10-25-cdp-cheap-pong.md) |12M48/B16/R16:greedy15.208 on both learners,24/24 wins,in41m28s/41m31s|Greedy passes narrowly; sampled passes one of two|
+| [Pong](docs/results/2026-10-25-cdp-cheap-pong.md) |12M48/B16/R16:greedy15.208 on both learners,24/24 wins,in41m28s/41m31s; [live 12M64/R32](docs/results/2026-12-22-neon-live-encoder-runs.md), 400k actions: sampled 15.17, 24/24 wins, one learner, 58m|Greedy passes narrowly; sampled passes one of two, and the live learner by .17|
 | [Breakout](docs/results/2026-11-02-cdp-breakout-replay-value1.md) | Guided CDP at 200k: sampled 70.750 / greedy 143.667 in 21m28s; [400k](docs/results/2026-11-03-cdp-breakout-budget400k.md): 92.792 / 173.708 in 43m37s. Clean fixed recipe (current work, above), 5.2M actions in 10.2 hours: averaged agents pass the first wall in 62% to 65% of 288 own-play games on seeds 8017, 5011 and 9029 (medians 461.5 to 483.5) and in 54% to 56% on seed 13007 (medians 435 and 445); with the entropy cut, 59.7% and 63.5% of 288 sampled games on seeds 17011 and 15013 (medians 456.5 and 460.5) | Gate since November 18 (user): the perfect-knowledge planner's level under sticky actions, a held-out median near 437 with most games past 432 (the planner: 27 of 40, median 504). Since December 12 (user) the gate counts DreamerV3's standard sampled play (temperature one, no mix); **met on December 13**: with the actor's entropy cut to a hundredth from 2.4M, `E15` and `E17` (never-used seeds 15013 and 17011) each pass the declared gate-level test in sampled play on twelve never-used cohorts (183 and 172 of 288, medians 460.5 and 456.5); two seeds of one command, broad reliability open. Original 864 / 90% gate retired; collapse after 2.2M actions unless the encoder is frozen |
 | [Qbert](docs/results/2026-11-02-cdp-qbert-r20-seed18013.md) |Fixed240k/R20:greedy15,279.167/15,931.250 on16001/18013,24/24 first pyramids each,in25m58s/26m23s|One passing development learner andone fresh confirmation;sampled12,972.917/14,976.042 both fail15k. Earlier R24 failure remains; broad reliability open|
 
