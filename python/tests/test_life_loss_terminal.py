@@ -71,12 +71,16 @@ def test_raw_monitor_preserves_pooling_rewards_flags_and_counts_losses():
     assert monitored.take_losses() == 0
 
 
-@pytest.mark.parametrize('extra', [['--evaluate'], ['--restore', 'unused']])
-def test_invalid_life_terminal_options_fail_before_environment(monkeypatch, tmp_path, capsys, extra):
+@pytest.mark.parametrize('extra,message', [
+    (['--life-loss-terminal', '--evaluate'], 'life-loss-terminal requires training'),
+    (['--life-loss-terminal', '--evaluate', '--restore', 'unused'], 'life-loss-terminal requires training'),
+    (['--learning-starts', '8', '--evaluate'], 'learning-starts requires training'),
+    (['--learning-starts', '-1'], 'learning-starts must be non-negative')])
+def test_invalid_training_boundary_options_fail_before_environment(monkeypatch, tmp_path, capsys, extra, message):
     monkeypatch.setattr(atari_vector.gym, 'make', lambda *a, **kw: pytest.fail('environment constructed'))
-    monkeypatch.setattr(sys, 'argv', command(tmp_path, ['--life-loss-terminal', *extra]))
+    monkeypatch.setattr(sys, 'argv', command(tmp_path, extra))
     with pytest.raises(SystemExit): atari_vector.main()
-    assert 'life-loss-terminal requires fresh training' in capsys.readouterr().err
+    assert message in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('extra', [[], ['--evaluate'], ['--restore', 'unused']])
@@ -87,9 +91,9 @@ def test_life_reset_is_frozen_evaluation_only(monkeypatch, tmp_path, capsys, ext
     assert 'life-loss-reset requires frozen restore' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('enabled', [False, True])
-def test_life_terminals_reach_only_the_stored_stream(monkeypatch, tmp_path, enabled):
-    environments, observed, begun = [], [], []
+@pytest.mark.parametrize('enabled,restored', [(False, False), (True, False), (True, True)])
+def test_life_terminals_reach_only_the_stored_stream(monkeypatch, tmp_path, enabled, restored):
+    environments, observed, begun, learned = [], [], [], []
 
     class Agent:
         environment_step = learner_step = replay_len = training_debt = 0
@@ -101,6 +105,10 @@ def test_life_terminals_reach_only_the_stored_stream(monkeypatch, tmp_path, enab
             instance = cls()
             instance.config = config
             return instance
+
+        @classmethod
+        def restore_rgb(cls, path, streams):
+            return cls.learned_rgb(streams, dict(kindle.default_config(18), observation_kind='rgb64'))
 
         def begin_episodes(self, streams, frames):
             begun.append((list(streams), [int(frame.max()) for frame in frames]))
@@ -114,7 +122,9 @@ def test_life_terminals_reach_only_the_stored_stream(monkeypatch, tmp_path, enab
             self.replay_len += len(streams)
             return [[reward, 0.] for reward in rewards]
 
-        def learn_scheduled(self): return []
+        def learn_scheduled(self):
+            learned.append(self.environment_step)
+            return []
 
     def make(*args, **kwargs):
         environments.append(RawEnvironment())
@@ -123,11 +133,16 @@ def test_life_terminals_reach_only_the_stored_stream(monkeypatch, tmp_path, enab
     kindle.default_config  # load the native module first; its lazy import would undo the patch
     monkeypatch.setitem(kindle.__dict__, 'VectorAgent', Agent)
     monkeypatch.setattr(atari_vector.gym, 'make', make)
-    options = ['--num-envs', '2', '--steps', '6', '--train-ratio', '0', '--cdp']
+    monkeypatch.setattr(atari_vector, 'checkpoint_identity', lambda path: dict(path=str(path)))
+    options = ['--num-envs', '2', '--steps', '6', *(
+        ['--restore', 'unused', '--observation-size', 'native', '--learning-starts', '4'] if restored else
+        ['--train-ratio', '0', '--cdp'])]
     monkeypatch.setattr(sys, 'argv', command(tmp_path, options + (['--life-loss-terminal'] if enabled else [])))
     atari_vector.main()
     rows = [json.loads(line) for line in (tmp_path/'run.jsonl').read_text().splitlines()]
     transitions = [row for row in rows if row['event'] == 'transition']
+    # Updates wait for learning-starts, counted in this run's actions.
+    assert learned == ([4, 6] if restored else [2, 4, 6]) and rows[0].get('learning_starts') == (4 if restored else None)
     # The fixture loses a life in the first action of each game and ends on the second.
     assert [row['terminated'] for row in transitions] == [[False] * 2, [True] * 2, [False] * 2]
     assert rows[-1]['episode_counts'] == [1, 1] and rows[-1]['total_rewards'] == [12., 12.]

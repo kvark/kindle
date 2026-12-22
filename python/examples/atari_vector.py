@@ -174,7 +174,7 @@ def main():
     parser.add_argument("--dynamics-scale", type=float,
                         help="fresh training only: prior dynamics KL loss scale; omitted: native default")
     parser.add_argument("--life-loss-terminal", action="store_true",
-                        help="fresh training only: store a lost life as a terminal and begin a new stored episode "
+                        help="training only: store a lost life as a terminal and begin a new stored episode "
                              "from the same frame; the emulator, logged episodes and evaluations keep whole games")
     parser.add_argument("--life-loss-reset", action="store_true",
                         help="frozen evaluation only: restart the agent's belief from the same frame at a lost life, "
@@ -212,6 +212,9 @@ def main():
                         help="fresh training only: actor entropy regularizer scale; omitted: native default 3e-4")
     parser.add_argument("--actor-unimix", type=float, default=0.0,
                         help="native policy uniform mixture in [0,1); fresh default0, restore keeps checkpoint policy")
+    parser.add_argument("--learning-starts", type=int, default=0,
+                        help="training only: act this many actions before the first update; no training debt accrues, "
+                             "so a restored learner can refill its replay, which checkpoints omit")
     parser.add_argument("--report-every", type=int, default=1000)
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--initial-checkpoint", type=Path,
@@ -285,8 +288,12 @@ def main():
             parser.error("dynamics-scale must be finite and positive in F32")
         if args.evaluate:
             parser.error("dynamics-scale requires fresh training")
-    if args.life_loss_terminal and (args.restore or args.evaluate):
-        parser.error("life-loss-terminal requires fresh training")
+    if args.life_loss_terminal and args.evaluate:
+        parser.error("life-loss-terminal requires training")
+    if args.learning_starts < 0:
+        parser.error("learning-starts must be non-negative")
+    if args.learning_starts and args.evaluate:
+        parser.error("learning-starts requires training")
     if args.life_loss_reset and not (args.restore and args.evaluate):
         parser.error("life-loss-reset requires frozen restore")
     life_boundary = args.life_loss_terminal or args.life_loss_reset
@@ -354,7 +361,7 @@ def main():
     training_options = {
         "--model-size", "--batch-size", "--batch-length", "--world-microbatch-size", "--train-ratio",
         "--learning-rate", "--exploration-probability", "--exploration-hold", "--actor-critic-gradient",
-        "--replay-capacity", "--no-replay-value-gradient", "--life-loss-terminal", "--image-size",
+        "--replay-capacity", "--no-replay-value-gradient", "--image-size",
         "--actor-unimix", "--actor-entropy", "--latent-unimix", "--imagination-length", "--replay-context",
         "--behavior-learning-rate", "--replay-value-scale", "--continuation-scale", "--reward-scale",
         "--representation-scale", "--dynamics-scale", "--discount-horizon", "--return-lambda",
@@ -639,6 +646,7 @@ def main():
                   **(dict(encoder_transplant=encoder_transplant) if encoder_transplant else {}),
                   num_envs=args.num_envs, steps=args.steps, seed=args.seed, environment_seeds=env_seeds,
                   **(dict(checkpoint_history=True) if args.checkpoint_history else {}),
+                  **(dict(learning_starts=args.learning_starts) if args.learning_starts else {}),
                   **(dict(evaluation_episodes_per_stream=args.episodes_per_env) if args.episodes_per_env else {}),
                   **(dict(frozen_checkpoint_export=True) if args.evaluate and args.checkpoint else {}),
                   policy_seed_rule="config.seed + stream (wrapping u64)",
@@ -750,7 +758,8 @@ def main():
                           **boundary_fields,
                           **(dict(action_overrides=overrides) if exploration else {})))
                 before = time.perf_counter()
-                reports = [] if args.evaluate else agent.learn_scheduled()
+                reports = ([] if args.evaluate or run_actions < args.learning_starts
+                           else agent.learn_scheduled())
                 timing["learn"] += time.perf_counter() - before
                 check_memory("learn", run_actions)
                 for report in reports:

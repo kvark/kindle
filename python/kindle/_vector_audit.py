@@ -99,7 +99,7 @@ def audit(path):
         check(config["train_ratio"] >= 0, "invalid train ratio")
         life_terminals = header.get("life_loss_terminal_kind")
         check(life_terminals is None or (life_terminals == "raw-frame-life-loss-episode-end-v1"
-              and header["mode"] == "train" and header.get("restored_checkpoint") is None)
+              and header["mode"] == "train")
               or (life_terminals == "raw-frame-life-loss-belief-reset-v1"
                   and header["mode"] != "train" and header.get("restored_checkpoint") is not None),
               "invalid life-terminal protocol")
