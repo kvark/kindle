@@ -38,5 +38,7 @@ a development reading, not a gate reading.
 Not yet measured: whether the training-code changes of December 16 to 19 cost
 any of the level. `E15` and `E17` come from the build before them, every
 `N` run from the build after, so the gap mixes the encoder with the code. The
-control is `E17`'s own command on the current build, under its own
-declaration.
+control named here first was `E17`'s own command on the current build; a
+smoke the same day made the code an unlikely cause, so the run also swaps in
+`N27`'s encoder
+([declaration](../experiments/2026-12-22-neon-encoder-as-donor.md)).

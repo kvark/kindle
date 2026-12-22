@@ -42,8 +42,8 @@ the recipe's path and the options the other games used, and the
 removed code stays in Git at `f8716112`. **The installed extension
 is the build of `8132c691`** (sha256 prefix `65052a66`, copy in
 `native-backup-8132c691/` under `/x/Temp/kindle-neon-20261216`), which
-carries the `NEON-PLAN` training changes: it is not checked against
-`E15`/`E17`. To reproduce those, rebuild `af45dbec` (`689ccccf`, no copy
+carries the `NEON-PLAN` training changes: it repeats `E17`'s stored
+evaluation, not `E15`/`E17`'s training. To reproduce that, rebuild `af45dbec` (`689ccccf`, no copy
 kept); with the pinned driver `atari_vector_d.py` in the acting root
 that build repeats `E15`'s
 32,768-action smoke in every learner report, transition and tensor and
@@ -230,9 +230,14 @@ from a single checkpoint in sampled play. **Not reached**
   games, no effect; with its own encoder frozen (`F`) 1.817 and 142,
   undecided and under half of the gap
   ([report](docs/results/2026-12-22-neon-late-phase-arms.md)).
-- Open: every `N` run uses the training code of December 16 to 19 and
-  `E15`/`E17` the code before it, so the gap mixes the live encoder with
-  the code. The control is `E17`'s command on the current build.
+- The training code of December 16 to 19 is an unlikely cause: `E17`'s
+  stored cell repeats game for game on the current build, and `E15`'s smoke
+  differs at the first update only in where the discount is applied
+  (`queue-30a`).
+- Running since December 22: `queue-30-K27.json`, `E17`'s command with
+  `N27`'s encoder as the frozen donor, to tell what the encoder learned from
+  the cost of learning on a moving one; a diagnosis, not a gate run
+  ([declaration](docs/experiments/2026-12-22-neon-encoder-as-donor.md)).
 
 ### What each lever did
 

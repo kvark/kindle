@@ -125,7 +125,9 @@ Read the same day: neither reaches its bar. Smaller steps do nothing
 (1.980 lives lost per 1,000 actions late in the first wall against
 `N27`'s 1.943; 129 games past it against 135), and the frozen own
 encoder is undecided (1.817; 142 games)
-([report](results/2026-12-22-neon-late-phase-arms.md)).
+([report](results/2026-12-22-neon-late-phase-arms.md)). `K27` follows:
+`E17`'s command with `N27`'s encoder as the frozen donor
+([declaration](experiments/2026-12-22-neon-encoder-as-donor.md)).
 
 
 ## Breakout ledger, November 10 to December 11
