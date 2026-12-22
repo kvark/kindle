@@ -121,6 +121,11 @@ gap to `E15`/`E17` is survival late in the first wall, not pace
 the user handed the work to Claude; two arms from `N27`'s last
 checkpoint test the late step size and the encoder's drift
 ([declaration](experiments/2026-12-22-neon-late-phase-arms.md)).
+Read the same day: neither reaches its bar. Smaller steps do nothing
+(1.980 lives lost per 1,000 actions late in the first wall against
+`N27`'s 1.943; 129 games past it against 135), and the frozen own
+encoder is undecided (1.817; 142 games)
+([report](results/2026-12-22-neon-late-phase-arms.md)).
 
 
 ## Breakout ledger, November 10 to December 11

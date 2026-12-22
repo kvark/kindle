@@ -225,10 +225,14 @@ from a single checkpoint in sampled play. **Not reached**
   Read this rate beside the count; it separates agents more steadily.
 - Closed: longer runs (`N25`), sharper play (temperature .1) and own-play
   data collection (`N27`).
-- Running since December 22: `queue-29-arms.json`, two arms from `N27`'s
-  6.4M checkpoint, a further learning-rate cut (`L`) and a frozen own
-  encoder (`F`)
-  ([declaration](docs/experiments/2026-12-22-neon-late-phase-arms.md)).
+- The late phase is closed (`queue-29`, December 22): continuing `N27` for
+  1.3M actions with a further learning-rate cut (`L`) reads 1.980 and 129
+  games, no effect; with its own encoder frozen (`F`) 1.817 and 142,
+  undecided and under half of the gap
+  ([report](docs/results/2026-12-22-neon-late-phase-arms.md)).
+- Open: every `N` run uses the training code of December 16 to 19 and
+  `E15`/`E17` the code before it, so the gap mixes the live encoder with
+  the code. The control is `E17`'s command on the current build.
 
 ### What each lever did
 

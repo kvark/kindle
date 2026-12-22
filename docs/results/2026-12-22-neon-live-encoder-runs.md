@@ -97,6 +97,7 @@ encoder, averaging, code and seed at once.
 ## Next
 Two arms continue `N27`'s 6.4M checkpoint, one with a further learning-rate
 cut and one with its own encoder frozen
-([declaration](../experiments/2026-12-22-neon-late-phase-arms.md)).
+([declaration](../experiments/2026-12-22-neon-late-phase-arms.md),
+[read](2026-12-22-neon-late-phase-arms.md): neither reaches its bar).
 Pixel reconstruction, `NEON-PLAN.md`'s Track A and declared on December 16 as
 the comparison for the Breakout screen, was never run.
