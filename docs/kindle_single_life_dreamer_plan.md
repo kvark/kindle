@@ -127,7 +127,10 @@ Read the same day: neither reaches its bar. Smaller steps do nothing
 encoder is undecided (1.817; 142 games)
 ([report](results/2026-12-22-neon-late-phase-arms.md)). `K27` follows:
 `E17`'s command with `N27`'s encoder as the frozen donor
-([declaration](experiments/2026-12-22-neon-encoder-as-donor.md)).
+([declaration](experiments/2026-12-22-neon-encoder-as-donor.md)). Read
+December 23, undecided: loss rate 1.793 between the bars 1.77 and 1.86,
+with 169 of 288 games past the wall against `E17`'s 172 on the same
+cohorts ([report](results/2026-12-23-neon-encoder-as-donor.md)).
 
 
 ## Breakout ledger, November 10 to December 11

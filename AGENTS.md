@@ -18,7 +18,7 @@ available. Only the user merges PRs; commits and pushes are allowed.
 - [GPU incident](docs/results/2026-10-23-cdp-context64-gpu-fault.md):
   initialization failures on the original machine and their limits.
 
-## Current work — December 22
+## Current work — December 23
 
 This section is the state, the rules and the pointers. The ledger it
 replaces (every run, test and reading from November 10 to December 11,
@@ -234,10 +234,16 @@ from a single checkpoint in sampled play. **Not reached**
   stored cell repeats game for game on the current build, and `E15`'s smoke
   differs at the first update only in where the discount is applied
   (`queue-30a`).
-- Running since December 22: `queue-30-K27.json`, `E17`'s command with
-  `N27`'s encoder as the frozen donor, to tell what the encoder learned from
-  the cost of learning on a moving one; a diagnosis, not a gate run
-  ([declaration](docs/experiments/2026-12-22-neon-encoder-as-donor.md)).
+- `K27`, `E17`'s command with `N27`'s encoder as the frozen donor (read
+  December 23): **undecided by its bars.** Loss rate 1.793 (1.77 clears the
+  encoder, 1.86 blames it), 169 of 288 games against `E17`'s 172 on the same
+  cohorts ([report](docs/results/2026-12-23-neon-encoder-as-donor.md)). A
+  diagnosis: a frozen donor counts for no gate here.
+- Next reading: `queue-32-fresh-cohorts.json`, `K27`, `E17`, `N27` and `N24`
+  on twelve never-used cohorts
+  ([declaration](docs/experiments/2026-12-23-neon-fresh-cohort-comparison.md)).
+- `--encoder-transplant` fills only the raw encoder: with a live encoder the
+  EMA target and shadow copies would start from random weights.
 
 ### What each lever did
 
@@ -398,7 +404,7 @@ December 11).
   `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
   description is limited to 65,536 characters, so keep its status
   section current in place (last text sent:
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261222.md`).
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261223.md`).
 
 ### World-model track and parked work
 
