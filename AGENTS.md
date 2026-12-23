@@ -220,9 +220,12 @@ from a single checkpoint in sampled play. **Not reached**
   target encoder .002, VICReg .2/.01, shadow EMA of world and policy):
   46.6%, one level. The encoder no longer collapses, and the shadow EMA
   does the work of the seven-checkpoint mean.
-- The gap to `E15`/`E17` is survival between 300 and 431 points: 1.94 lives
-  lost per 1,000 actions against 1.64 to 1.67, at the same scoring pace.
-  Read this rate beside the count; it separates agents more steadily.
+- **The gap, pooled over 24 cohorts (576 games):** `E17` passes the wall in
+  58.7%, `K27` in 57.1%, `N27` in 50.7%, `N24` in 50.0%
+  ([report](docs/results/2026-12-23-neon-fresh-cohort-comparison.md)).
+  Cohorts add no spread of their own; one 288-game reading moves by up to 22
+  games. The late-wall loss rate (lives lost per 1,000 actions, 300 to 431
+  points) is no sharper than the count, against what was first written.
 - Closed: longer runs (`N25`), sharper play (temperature .1) and own-play
   data collection (`N27`).
 - The late phase is closed (`queue-29`, December 22): continuing `N27` for
@@ -239,11 +242,14 @@ from a single checkpoint in sampled play. **Not reached**
   encoder, 1.86 blames it), 169 of 288 games against `E17`'s 172 on the same
   cohorts ([report](docs/results/2026-12-23-neon-encoder-as-donor.md)). A
   diagnosis: a frozen donor counts for no gate here.
-- Next reading: `queue-32-fresh-cohorts.json`, `K27`, `E17`, `N27` and `N24`
-  on twelve never-used cohorts
-  ([declaration](docs/experiments/2026-12-23-neon-fresh-cohort-comparison.md)).
-- `--encoder-transplant` fills only the raw encoder: with a live encoder the
-  EMA target and shadow copies would start from random weights.
+- On twelve never-used cohorts (`queue-32`) `E17` reads 166 of 288, `K27` 160
+  (one under the bar: does not hold the level), `N27` 157, `N24` 143.
+- Running since December 23: `queue-33-R35.json`, `N27`'s command with world,
+  actor and critic restarted on `N27`'s own 1.2M encoder, which stays live
+  ([declaration](docs/experiments/2026-12-23-neon-restart-on-live-encoder.md)).
+- `--encoder-transplant` fills only the raw encoder. With a live encoder the
+  EMA target and shadow copies start random, which their warm-up removes
+  within 100 updates, so no code change is needed.
 
 ### What each lever did
 
@@ -305,7 +311,7 @@ December 11).
   point; a restored agent is not a twin of a fresh one.
 - Seeds used: 22003, 1009 and 6007 (development), 5011 (held-out, used
   in development), 8017, 9029, 13007, 15013, 17011, 19001 to 19019, 21011,
-  23003, 25013, 27007, 29009, 31013, 33017, 33018. Take never-used cohorts for a
+  23003, 25013, 27007, 29009, 31013, 33017, 33018, 35027. Take never-used cohorts for a
   gate reading (the queue files list the ones used).
 
 ### GPU and host

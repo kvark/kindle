@@ -63,6 +63,10 @@ Bars: 161 games, median 437, each half 73. No run passes.
   other eight took that back. `N24` 51 against 50 of 96.
 
 ## Where the games are lost: survival late in the first wall
+**Corrected December 23:** on common cohorts this gap is smaller, about 9%
+pooled, and the rate is no steadier than the count
+([comparison](2026-12-23-neon-fresh-cohort-comparison.md)).
+
 Lives lost per 1,000 actions while the score is between 300 and 431, sampled
 play, 288 games (Poisson standard errors .06 to .07):
 

@@ -36,4 +36,5 @@ record. Training took 11.3 hours (128 actions per second; `E17` 10.0).
 ## Next
 The same four agents (`K27`, `E17`, `N27`, `N24`) on twelve cohorts none has
 used ([declaration](../experiments/2026-12-23-neon-fresh-cohort-comparison.md)).
-This reading stays undecided whatever that one says.
+This reading stays undecided whatever that one says
+([read](2026-12-23-neon-fresh-cohort-comparison.md): `K27` 160, `E17` 166).

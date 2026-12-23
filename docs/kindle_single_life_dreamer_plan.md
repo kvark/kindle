@@ -130,7 +130,14 @@ encoder is undecided (1.817; 142 games)
 ([declaration](experiments/2026-12-22-neon-encoder-as-donor.md)). Read
 December 23, undecided: loss rate 1.793 between the bars 1.77 and 1.86,
 with 169 of 288 games past the wall against `E17`'s 172 on the same
-cohorts ([report](results/2026-12-23-neon-encoder-as-donor.md)).
+cohorts ([report](results/2026-12-23-neon-encoder-as-donor.md)). On
+twelve never-used cohorts `E17` reads 166 of 288, `K27` 160, `N27` 157 and
+`N24` 143; pooled over 24 cohorts 58.7%, 57.1%, 50.7% and 50.0%. The gap
+is real, smaller than first read, and lies mostly between `K27` and `N27`,
+which share an encoder
+([report](results/2026-12-23-neon-fresh-cohort-comparison.md)). `R35`
+restarts world, actor and critic on `N27`'s own 1.2M encoder and keeps it
+live ([declaration](experiments/2026-12-23-neon-restart-on-live-encoder.md)).
 
 
 ## Breakout ledger, November 10 to December 11
