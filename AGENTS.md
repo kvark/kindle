@@ -244,9 +244,17 @@ from a single checkpoint in sampled play. **Not reached**
   diagnosis: a frozen donor counts for no gate here.
 - On twelve never-used cohorts (`queue-32`) `E17` reads 166 of 288, `K27` 160
   (one under the bar: does not hold the level), `N27` 157, `N24` 143.
-- Running since December 23: `queue-33-R35.json`, `N27`'s command with world,
-  actor and critic restarted on `N27`'s own 1.2M encoder, which stays live
-  ([declaration](docs/experiments/2026-12-23-neon-restart-on-live-encoder.md)).
+- **`R35`, a fresh world, actor and critic on `N27`'s own 1.2M encoder, never
+  frozen (read December 23): works by its bar.** 328 of 576 games (bar 322;
+  56.9%), 172 on `queue-32`'s cohorts and 156 on twelve new ones (under the
+  gate's 161). A live encoder does not by itself cost the level
+  ([report](docs/results/2026-12-23-neon-restart-on-live-encoder.md)).
+- Running since December 23: `queue-36-R37.json`, the same restart inside one
+  command from random initialization (`--restart-actions 1200000`, seed 37003,
+  6.4M actions), read at the gate
+  ([declaration](docs/experiments/2026-12-23-neon-single-command-restart.md)).
+  Whether a run that restarts its agent once fits `NEON-PLAN.md`'s gate is an
+  open question to the user.
 - `--encoder-transplant` fills only the raw encoder. With a live encoder the
   EMA target and shadow copies start random, which their warm-up removes
   within 100 updates, so no code change is needed.
@@ -311,7 +319,7 @@ December 11).
   point; a restored agent is not a twin of a fresh one.
 - Seeds used: 22003, 1009 and 6007 (development), 5011 (held-out, used
   in development), 8017, 9029, 13007, 15013, 17011, 19001 to 19019, 21011,
-  23003, 25013, 27007, 29009, 31013, 33017, 33018, 35027. Take never-used cohorts for a
+  23003, 25013, 27007, 29009, 31013, 33017, 33018, 35027, 37003. Take never-used cohorts for a
   gate reading (the queue files list the ones used).
 
 ### GPU and host

@@ -7,6 +7,7 @@ Learned RGB is the 2D default; --encoder-checkpoint selects frozen causal JEPA.
 """
 
 import argparse
+import gc
 import inspect
 import json
 import math
@@ -72,6 +73,23 @@ def transplant_encoder(work, donor):
     (work / "metadata.json").write_text(json.dumps(meta, indent=2))
     return dict(kind=ENCODER_TRANSPLANT_KIND, donor=checkpoint_identity(donor), tensors=len(names),
                 tensors_changed=changed, values=int(sum(tensors[name].size for name in names)))
+
+
+def fresh_agent_on_encoder(config, donor, streams):
+    """A fresh learned-RGB agent whose image encoder is the donor checkpoint's."""
+    import shutil, tempfile
+    agent = kindle.VectorAgent.learned_rgb(streams, config)
+    work = Path(tempfile.mkdtemp(prefix="encoder-transplant-", dir=os.environ.get("TMPDIR")))
+    fresh_config = agent.config
+    agent.save_checkpoint(str(work))
+    del agent
+    gc.collect()
+    record = transplant_encoder(work, donor)
+    agent = kindle.VectorAgent.restore_rgb(str(work), streams)
+    shutil.rmtree(work)
+    if agent.config != fresh_config or agent.learner_step != 0 or agent.environment_step != 0:
+        raise ValueError("encoder transplant changed the agent's configuration")
+    return agent, record
 
 
 def require_gpu_budget(snapshot, minimum_bytes):
@@ -191,6 +209,9 @@ def main():
                         help="fresh CDP: learner update from which every learning rate is multiplied by --learning-rate-drop-factor")
     parser.add_argument("--learning-rate-drop-factor", type=float,
                         help="fresh CDP: factor in (0, 1) applied from --learning-rate-drop-update")
+    parser.add_argument("--restart-actions", type=int,
+                        help="fresh CDP only: at this many actions save a checkpoint and continue the same games with a "
+                             "fresh agent (empty replay, step 0) on that checkpoint's image encoder")
     parser.add_argument("--encoder-learning-rate-drop-factor", type=float,
                         help="fresh CDP: additional live-encoder multiplier in (0, 1) applied from --learning-rate-drop-update")
     parser.add_argument("--actor-entropy-drop-update", type=int,
@@ -409,6 +430,10 @@ def main():
         if (not args.cdp or args.restore or args.evaluate or args.encoder_checkpoint
                 or not (args.encoder_transplant / "world.safetensors").is_file()):
             parser.error("encoder-transplant requires fresh learned-RGB CDP training and a checkpoint directory")
+    if args.restart_actions is not None:
+        if (not args.cdp or not args.checkpoint_history or not 0 < args.restart_actions < args.steps
+                or args.restart_actions % args.num_envs):
+            parser.error("restart-actions requires fresh CDP, --checkpoint-history and a whole tick inside the budget")
     if (args.learning_rate_drop_update is None) != (args.learning_rate_drop_factor is None):
         parser.error("learning-rate-drop-update and learning-rate-drop-factor are set together")
     if args.learning_rate_drop_update is not None:
@@ -598,26 +623,16 @@ def main():
             seed=args.seed), args.num_envs, actions) if args.exploration_probability else None)
         construction = time.perf_counter()
         restored = checkpoint_identity(args.restore) if args.restore else None
-        if learned_rgb:
+        encoder_transplant = None
+        if args.encoder_transplant is not None:
+            agent, encoder_transplant = fresh_agent_on_encoder(config, args.encoder_transplant, args.num_envs)
+        elif learned_rgb:
             agent = (kindle.VectorAgent.restore_rgb(str(args.restore), args.num_envs) if args.restore
                      else kindle.VectorAgent.learned_rgb(args.num_envs, config))
         else:
             agent = (kindle.VectorAgent.restore(str(args.restore), args.encoder_checkpoint, args.num_envs)
                      if args.restore else kindle.VectorAgent(args.encoder_checkpoint, args.num_envs, config,
                          **(dict(encoder=args.encoder) if args.encoder else {})))
-        encoder_transplant = None
-        if args.encoder_transplant is not None:
-            import gc, shutil, tempfile
-            work = Path(tempfile.mkdtemp(prefix="encoder-transplant-", dir=os.environ.get("TMPDIR")))
-            fresh_config = agent.config
-            agent.save_checkpoint(str(work))
-            del agent
-            gc.collect()
-            encoder_transplant = transplant_encoder(work, args.encoder_transplant)
-            agent = kindle.VectorAgent.restore_rgb(str(work), args.num_envs)
-            shutil.rmtree(work)
-            if agent.config != fresh_config or agent.learner_step != 0 or agent.environment_step != 0:
-                raise ValueError("encoder transplant changed the agent's configuration")
         if expected := os.environ.get("KINDLE_EXPECT_DEVICE_NAME"):
             require_gpu_device(agent.gpu_device, expected)
         if agent.config["action_count"] != actions:
@@ -647,6 +662,7 @@ def main():
                   num_envs=args.num_envs, steps=args.steps, seed=args.seed, environment_seeds=env_seeds,
                   **(dict(checkpoint_history=True) if args.checkpoint_history else {}),
                   **(dict(learning_starts=args.learning_starts) if args.learning_starts else {}),
+                  **(dict(restart_actions=args.restart_actions) if args.restart_actions else {}),
                   **(dict(evaluation_episodes_per_stream=args.episodes_per_env) if args.episodes_per_env else {}),
                   **(dict(frozen_checkpoint_export=True) if args.evaluate and args.checkpoint else {}),
                   policy_seed_rule="config.seed + stream (wrapping u64)",
@@ -789,7 +805,8 @@ def main():
                 if resets:
                     reset_frames = [environments[stream].reset()[0] for stream in resets]
                     agent.begin_episodes(resets, reset_frames)
-                    for stream in resets:
+                    for stream, frame in zip(resets, reset_frames):
+                        frames[stream] = frame
                         if life_monitors:
                             life_monitors[stream].take_losses()
                     check_memory("reset", run_actions)
@@ -797,9 +814,19 @@ def main():
                         exploration.reset(resets)
                     emit(dict(event="reset", run_step=run_actions, streams=resets))
                 timing["reset"] += time.perf_counter() - before
-                if args.checkpoint and run_actions - last_checkpoint >= args.checkpoint_every:
+                restart = run_actions == args.restart_actions
+                if args.checkpoint and (restart or run_actions - last_checkpoint >= args.checkpoint_every):
                     save()
                     last_checkpoint = run_actions
+                if restart:
+                    starting_updates -= agent.learner_step
+                    del agent
+                    gc.collect()
+                    agent, encoder_transplant = fresh_agent_on_encoder(
+                        config, args.checkpoint / str(run_actions), args.num_envs)
+                    agent.begin_episodes(ids, frames)
+                    check_memory("restarted", run_actions)
+                    emit(dict(event="restart", run_step=run_actions, encoder_transplant=encoder_transplant))
                 if run_actions - last_report >= args.report_every:
                     event = progress("progress")
                     emit(event)

@@ -122,6 +122,8 @@ def audit(path):
         actions = updates = 0
         credit = 0.0
         started = False
+        environment_base, learner_base = header["starting_environment_step"], header["starting_learner_step"]
+        restarted = False
         pending_updates = 0
         pending_episodes = set()
         pending_resets = set()
@@ -218,7 +220,7 @@ def audit(path):
                 report = event["report"]
                 require_numbers(report)
                 updates += 1
-                check(report["learner_step"] == header["starting_learner_step"] + updates, "learner counter mismatch")
+                check(report["learner_step"] == learner_base + updates, "learner counter mismatch")
                 check(report["replay_len"] == len(replay), "learner replay length mismatch")
                 pending_updates -= 1
                 credit = f32(credit - 1.0)
@@ -248,8 +250,8 @@ def audit(path):
             elif kind in ("progress", "run_end"):
                 settled()
                 check(event["run_step"] == actions and event["vector_ticks"] == actions // count, "progress action counter mismatch")
-                check(event["environment_step"] == header["starting_environment_step"] + actions, "global action counter mismatch")
-                check(event["learner_step"] == header["starting_learner_step"] + updates, "progress learner counter mismatch")
+                check(event["environment_step"] == environment_base + actions, "global action counter mismatch")
+                check(event["learner_step"] == learner_base + updates, "progress learner counter mismatch")
                 check(event["replay_len"] == len(replay), "progress replay length mismatch")
                 check(event["training_debt"] == credit, "lost or invented training credit")
                 for field, expected in (("executed_action_frames", last_frames), ("total_rewards", total_rewards), ("episode_counts", episode_counts), ("partial_returns", episode_returns), ("partial_lengths", episode_lengths)):
@@ -284,10 +286,18 @@ def audit(path):
                 settled()
                 check(episode_target is None or header.get("frozen_checkpoint_export") is True,
                       "undeclared episode-budget checkpoint export")
-                check(event["run_step"] == actions and event["learner_step"] == header["starting_learner_step"] + updates, "checkpoint counters mismatch")
+                check(event["run_step"] == actions and event["learner_step"] == learner_base + updates, "checkpoint counters mismatch")
+            elif kind == "restart":
+                settled()
+                check(not restarted and event["run_step"] == actions == header.get("restart_actions"), "undeclared agent restart")
+                restarted = True
+                environment_base, learner_base = -actions, -updates
+                replay, replay_lengths = deque(range(count)), [1] * count
+                credit, started = 0.0, False
             else:
                 raise ValueError(f"unknown event {kind}")
         check(final is not None, "missing run_end")
+        check(restarted or actions < header.get("restart_actions", math.inf), "missing agent restart")
         scores = episode_summary(completed)
         if header["protocol"] == "kindle-vector-v1":
             expected = dict(completed_games=scores["completed_episodes"],

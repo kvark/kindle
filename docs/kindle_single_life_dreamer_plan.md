@@ -137,7 +137,11 @@ is real, smaller than first read, and lies mostly between `K27` and `N27`,
 which share an encoder
 ([report](results/2026-12-23-neon-fresh-cohort-comparison.md)). `R35`
 restarts world, actor and critic on `N27`'s own 1.2M encoder and keeps it
-live ([declaration](experiments/2026-12-23-neon-restart-on-live-encoder.md)).
+live. It passes the wall in 328 of 576 games, 56.9%, over its bar of 322 and
+level with the frozen agents, though the twelve new cohorts alone read 156 of
+288 ([report](results/2026-12-23-neon-restart-on-live-encoder.md)). `R37` puts
+the restart into one command from random initialization and is read at the gate
+([declaration](experiments/2026-12-23-neon-single-command-restart.md)).
 
 
 ## Breakout ledger, November 10 to December 11
