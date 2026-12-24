@@ -18,7 +18,7 @@ available. Only the user merges PRs; commits and pushes are allowed.
 - [GPU incident](docs/results/2026-10-23-cdp-context64-gpu-fault.md):
   initialization failures on the original machine and their limits.
 
-## Current work — December 23
+## Current work — December 24
 
 This section is the state, the rules and the pointers. The ledger it
 replaces (every run, test and reading from November 10 to December 11,
@@ -209,8 +209,9 @@ of the cohorts 73 of 144; no game cut below 864):
 A second goal beside the met gate, set by the user on December 16 for a
 Gemini session and handed to Claude on December 22: the gate from one run
 from random initialization, the encoder never frozen or transplanted, read
-from a single checkpoint in sampled play. **Not reached**
-([report](docs/results/2026-12-22-neon-live-encoder-runs.md); root
+from a single checkpoint in sampled play. **`R37` meets its numbers (December
+24); not recorded as reached until the user rules on the restart** ([first
+runs](docs/results/2026-12-22-neon-live-encoder-runs.md); root
 `/x/Temp/kindle-neon-20261216`):
 
 - Pong 24/24 wins (mean 15.17) and Boxing 24/24 (97.04) at 400,000
@@ -249,12 +250,16 @@ from a single checkpoint in sampled play. **Not reached**
   56.9%), 172 on `queue-32`'s cohorts and 156 on twelve new ones (under the
   gate's 161). A live encoder does not by itself cost the level
   ([report](docs/results/2026-12-23-neon-restart-on-live-encoder.md)).
-- Running since December 23: `queue-36-R37.json`, the same restart inside one
-  command from random initialization (`--restart-actions 1200000`, seed 37003,
-  6.4M actions), read at the gate
-  ([declaration](docs/experiments/2026-12-23-neon-single-command-restart.md)).
-  Whether a run that restarts its agent once fits `NEON-PLAN.md`'s gate is an
-  open question to the user.
+- **`R37`, the restart inside one command from random initialization
+  (`--restart-actions 1200000`, seed 37003; read December 24): the gate's
+  numbers are met.** 182 of 288 on the declared cohorts (median 462.5), 335 of
+  576 with the second set, which alone reads 153. Single checkpoint, no freeze,
+  no donor, encoder not collapsed
+  ([report](docs/results/2026-12-24-neon-single-command-restart.md)). **Not
+  recorded as the goal reached:** whether a run that replaces its agent once
+  fits `NEON-PLAN.md`'s gate is an open question to the user.
+- Running since December 24: `queue-38-R41.json`, the same command on seed
+  41011 ([declaration](docs/experiments/2026-12-24-neon-single-command-restart-second-seed.md)).
 - `--encoder-transplant` fills only the raw encoder. With a live encoder the
   EMA target and shadow copies start random, which their warm-up removes
   within 100 updates, so no code change is needed.
@@ -319,7 +324,7 @@ December 11).
   point; a restored agent is not a twin of a fresh one.
 - Seeds used: 22003, 1009 and 6007 (development), 5011 (held-out, used
   in development), 8017, 9029, 13007, 15013, 17011, 19001 to 19019, 21011,
-  23003, 25013, 27007, 29009, 31013, 33017, 33018, 35027, 37003. Take never-used cohorts for a
+  23003, 25013, 27007, 29009, 31013, 33017, 33018, 35027, 37003, 41011. Take never-used cohorts for a
   gate reading (the queue files list the ones used).
 
 ### GPU and host
@@ -418,7 +423,7 @@ December 11).
   `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
   description is limited to 65,536 characters, so keep its status
   section current in place (last text sent:
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261223b.md`).
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261224.md`).
 
 ### World-model track and parked work
 

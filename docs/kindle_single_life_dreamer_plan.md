@@ -141,7 +141,13 @@ live. It passes the wall in 328 of 576 games, 56.9%, over its bar of 322 and
 level with the frozen agents, though the twelve new cohorts alone read 156 of
 288 ([report](results/2026-12-23-neon-restart-on-live-encoder.md)). `R37` puts
 the restart into one command from random initialization and is read at the gate
-([declaration](experiments/2026-12-23-neon-single-command-restart.md)).
+([declaration](experiments/2026-12-23-neon-single-command-restart.md)). Read
+December 24, it meets the gate's numbers from a single checkpoint: 182 of 288 on
+the declared cohorts, median 462.5, and 335 of 576 with a second set that alone
+reads 153 ([report](results/2026-12-24-neon-single-command-restart.md)). Whether
+one restart fits the goal is the user's to say. `R41` repeats the command on a
+second seed
+([declaration](experiments/2026-12-24-neon-single-command-restart-second-seed.md)).
 
 
 ## Breakout ledger, November 10 to December 11
