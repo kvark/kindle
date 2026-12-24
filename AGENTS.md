@@ -8,9 +8,9 @@ available. Only the user merges PRs; commits and pushes are allowed.
 
 ## Start here
 
-- [Handover](docs/handover.md): **start with its December 24 section** (the
-  running job, the next steps with commands, what exists only on this
-  machine); then source branches, build instructions and the older package.
+- [Handover](docs/handover.md): **start with its December 24 section** (current
+  state, the open user ruling, what exists only on this machine); then source
+  branches, build instructions and the older package.
 - [Roadmap](docs/kindle_single_life_dreamer_plan.md): results, priorities and gates.
 - [PR31](https://github.com/kvark/kindle/pull/31): live status dashboard. Update its
   description when status changes; do not create a separate STATUS.md.
@@ -210,8 +210,9 @@ of the cohorts 73 of 144; no game cut below 864):
 A second goal beside the met gate, set by the user on December 16 for a
 Gemini session and handed to Claude on December 22: the gate from one run
 from random initialization, the encoder never frozen or transplanted, read
-from a single checkpoint in sampled play. **`R37` meets its numbers (December
-24); not recorded as reached until the user rules on the restart** ([first
+from a single checkpoint in sampled play. **`R37` and `R41` both meet its
+numbers (December 24); not recorded as reached until the user rules on the
+restart** ([first
 runs](docs/results/2026-12-22-neon-live-encoder-runs.md); root
 `/x/Temp/kindle-neon-20261216`):
 
@@ -259,10 +260,16 @@ runs](docs/results/2026-12-22-neon-live-encoder-runs.md); root
   ([report](docs/results/2026-12-24-neon-single-command-restart.md)). **Not
   recorded as the goal reached:** whether a run that replaces its agent once
   fits `NEON-PLAN.md`'s gate is an open question to the user.
-- Trained December 24, clean, not yet evaluated: `queue-38-R41.json`, the same command on seed
-  41011 ([declaration](docs/experiments/2026-12-24-neon-single-command-restart-second-seed.md)).
-  Its evaluation is prepared, not launched: `make_queue39.py` and
-  `scratch-scripts/r41.py`, steps in the [handover](docs/handover.md).
+- **`R41`, the second seed of the same command (seed 41011; read December 24):
+  passes every declared test.** Set A 182 of 288 (median 477.5, halves 88 and
+  94, 0 cut, 0 of 1,933 serve waits); Set B 170 of 288 (median 447.0, halves 85
+  and 85, 0 cut, 0 of 1,948 serve waits); both 352 of 576 (61.1%, median 460.5;
+  doubt bar 322); effective encoder dimensions 178 to 167 (1.2M to 6.4M).
+  **Pooled `R37 + R41`: 687 of 1,152 (59.6%, median 455.0; bar 644)** — level
+  with `E17` (+1.0 points, SE 2.5) and +9.3 points (4.5 SE) over `N27`+`N24`
+  ([report](docs/results/2026-12-24-neon-single-command-restart-second-seed.md)).
+  No third seed follows; awaits the user's ruling on whether one restart fits
+  the goal.
 - `--encoder-transplant` fills only the raw encoder. With a live encoder the
   EMA target and shadow copies start random, which their warm-up removes
   within 100 updates, so no code change is needed.
@@ -426,7 +433,7 @@ December 11).
   `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
   description is limited to 65,536 characters, so keep its status
   section current in place (last text sent:
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261224c.md`).
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261224d.md`).
 
 ### World-model track and parked work
 

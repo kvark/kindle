@@ -16,73 +16,38 @@ November 10 to 15 text it replaces is in Git at `27285479`.
 
 - **Breakout, the gate of November 18: met on December 13** by `E15` and `E17`
   (frozen `D60` encoder, seven-checkpoint mean, sampled play).
-- **The live-encoder goal (`NEON-PLAN.md`): numbers met, goal not recorded.**
-  `R37`, one command from random initialization with no freeze and no donor,
-  passes the first wall in 182 of 288 games on its declared cohorts (bar 161)
-  and 335 of 576 with the second set, which alone reads 153
-  ([report](results/2026-12-24-neon-single-command-restart.md)). At 1.2M of
-  6.4M actions it replaces its agent with a fresh one on its own encoder.
+- **The live-encoder goal (`NEON-PLAN.md`): numbers met on two seeds, goal not
+  recorded.** `R37` (seed 37003) and `R41` (seed 41011), one command from
+  random initialization with no freeze and no donor, read from the single 6.4M
+  checkpoint's shadow EMA in sampled play, both pass every declared gate bar:
+  - `R37`: Set A 182 of 288 (median 462.5), Set B 153 of 288, both 335 of 576
+    (58.2%), effective encoder dims 148 to 195
+    ([report](results/2026-12-24-neon-single-command-restart.md)).
+  - `R41`: Set A 182 of 288 (median 477.5), Set B 170 of 288 (median 447.0),
+    both 352 of 576 (61.1%, median 460.5), effective encoder dims 178 to 167
+    ([report](results/2026-12-24-neon-single-command-restart-second-seed.md)).
+  - Pooled (`R37 + R41`): **687 of 1,152 (59.6%, median 455.0; bar 644)** —
+    level with `E17` (58.7%) and +9.3 points (4.5 SE) over `N27`+`N24` (50.3%).
+  At 1.2M of 6.4M actions the command replaces its agent with a fresh one on
+  its own live encoder.
 - **Open question to the user:** does that one restart fit "a single run from
   random initialization, unfrozen, no donor"? If yes, record the goal as
   reached in `AGENTS.md`, the roadmap and PR31. If no, the gain has to come
-  without the restart; nothing is declared for that yet.
+  without the restart; nothing is declared for that yet. No third seed follows.
+- **GPU idle:** no Kindle job is running; no GPU fault on this boot.
 - The five-game goal is unfinished and parked.
 
-### Trained, not evaluated: `R41`, the second seed
+### Completed December 24: `R41`, the second seed
 
 `R37`'s command on seed 41011
 ([declaration](experiments/2026-12-24-neon-single-command-restart-second-seed.md))
-ended cleanly at 21:03 UTC December 24 after 14.9 hours: guard passed, exit 0,
-one restart at 1.2M, 399,955 learner reports, none non-finite, no GPU fault,
-final checkpoint `final/6400000` written. **Its evaluation has not been
-launched**, and the card has no Kindle job.
-
-### Next steps, in order
-
-All paths are under `N=/x/Temp/kindle-neon-20261216`. The queue maker and the
-reader were written and tested before the result existed
-(`sources-39.sha256`); do not edit them.
-
-1. **Confirm a clean end.** Done at 21:04 UTC December 24 (above).
-2. **Check the host.** `/proc/sys/kernel/random/boot_id` is still
-   `18e65cf3-…` (after a reboot, rebuild the queue's host block and run a boot
-   smoke first); `/sys/class/drm/card0/device/mem_info_vram_used` is near
-   26 MiB; `df -B1M /` shows room for about 5 GB. Tell the Meganeura session
-   before launching.
-3. **Build the evaluation**, then record its hash:
-   ```sh
-   cd $N && /x/Code/kindle/python/.venv/bin/python make_queue39.py
-   sha256sum $N/queue-39-R41-eval.json >> sources-39.sha256
-   ```
-4. **Launch it by hand** (24 cells, about 27 minutes), in a separate command:
-   ```sh
-   systemd-run --user --wait --pipe -q --unit=kindle-neon-q39-R41-eval \
-     -p MemoryMax=16G -p WorkingDirectory=/x/Code/kindle \
-     -E PATH=/x/Code/kindle/python/.venv/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin \
-     /x/Code/kindle/python/.venv/bin/python \
-     /x/Code/kindle/python/examples/run_gpu_queue.py \
-     $N/queue-39-R41-eval.json $N/guards-q39-R41-eval
-   ```
-5. **Read it** (CPU, each under `systemd-run --user` with `MemoryMax=16G`,
-   after the cells end):
-   - `$N/scratch-scripts/r41.py` prints the gate on set A, the doubt test, the
-     level pooled with `R37`, and the training windows;
-   - `serve_delay_pooled.py "R41 set A" FILES…` (in
-     `/x/Temp/kindle-breakout-collapse-20261120/scratch-scripts/`) on the twelve
-     `$N/eval39-R41/R41-t1u0-c40011*-reset.jsonl` files prints serve waits;
-   - `encoder35.sh R41-1200000=CHECKPOINT R41-6400000=CHECKPOINT` (in
-     `$N/scratch-scripts/`, about 8 minutes) prints effective dimensions.
-     `R37` reads 148 and 195.
-6. **Write the report** in `docs/results`, then update `AGENTS.md`, the
-   [roadmap](kindle_single_life_dreamer_plan.md) and PR31.
-
-| Reading | Meaning, as declared |
-|---|---|
-| Set A: 161 or more of 288, median 437 or more, halves 73 or more, no game cut below 864, at most 1% of lives waiting over 100 actions to serve, dimensions at 6.4M at least half of those at 1.2M | The gate's numbers are met by a second seed |
-| Under 322 of 576 on both sets | A pass on set A is reported as not met |
-| `R37` and `R41` pooled: 644 or more of 1,152 | The command holds the level, whatever set A reads |
-
-No third seed follows from any reading.
+ended cleanly at 21:03 UTC December 24 after 14.9 hours (399,955 updates, 0
+non-finite, no GPU fault). Its 24-cell evaluation (`queue-39-R41-eval.json`,
+hash recorded in `sources-39.sha256`, 27.8 minutes) and CPU readers
+(`analysis/r41.txt`, `analysis/serve41.txt`, `analysis/encoder41.txt`) all
+completed cleanly and passed every declared test
+([report](results/2026-12-24-neon-single-command-restart-second-seed.md)). No
+next GPU queue is queued or declared.
 
 ### What exists only on this machine
 
@@ -91,7 +56,7 @@ other known copy; take them along on a move, and do not delete the roots:
 
 | What | Where |
 |---|---|
-| `R37`, `R35`, `N27` checkpoints (269 MB each) | `/x/Temp/kindle-neon-20261216/{R37,R35,N27}-*/final/` |
+| `R41`, `R37`, `R35`, `N27` checkpoints (269 MB each) | `/x/Temp/kindle-neon-20261216/{R41,R37,R35,N27}-*/final/` |
 | Queues, drivers, readers, readings | same root: `queue-*.json`, `atari_vector_neon*.py`, `scratch-scripts/`, `analysis/` |
 | The installed native build `65052a66` (source `8132c691`) | same root: `native-backup-8132c691/` |
 | `E15` and `E17`, the December 13 agents | `/x/Temp/kindle-breakout-acting-20261207/averaged/E1{5,7}-mean-4000k-5200k-7` |

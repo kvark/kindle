@@ -147,8 +147,16 @@ the declared cohorts, median 462.5, and 335 of 576 with a second set that alone
 reads 153 ([report](results/2026-12-24-neon-single-command-restart.md)). Whether
 one restart fits the goal is the user's to say. `R41` repeats the command on a
 second seed
-([declaration](experiments/2026-12-24-neon-single-command-restart-second-seed.md));
-it ended cleanly the same day, and the steps to evaluate it are in the [handover](handover.md).
+([declaration](experiments/2026-12-24-neon-single-command-restart-second-seed.md)).
+Read December 24, it passes every declared test: 182 of 288 on set A (median
+477.5, halves 88 and 94, no cut game, no serve wait, effective encoder
+dimensions 178 to 167), 170 of 288 on set B (median 447.0), and 352 of 576
+across both (61.1%, median 460.5; doubt bar 322). Pooled over both seeds,
+`R37 + R41` pass the first wall in 687 of 1,152 sampled games (59.6%, median
+455.0; bar 644), level with `E17` and +9.3 points (4.5 SE) over the live runs
+without a restart ([report](results/2026-12-24-neon-single-command-restart-second-seed.md)).
+No third seed follows; recording the live-encoder goal as reached waits on the
+user's ruling on the restart.
 
 
 ## Breakout ledger, November 10 to December 11
