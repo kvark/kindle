@@ -28,17 +28,14 @@ November 10 to 15 text it replaces is in Git at `27285479`.
   without the restart; nothing is declared for that yet.
 - The five-game goal is unfinished and parked.
 
-### Running: `R41`, the second seed
+### Trained, not evaluated: `R41`, the second seed
 
-`R37`'s command on seed 41011, user unit `kindle-neon-q38-R41`, started 06:10
-UTC December 24, expected to end about 21:20 UTC (`R37` took 15.2 hours)
-([declaration](experiments/2026-12-24-neon-single-command-restart-second-seed.md)).
-It does not depend on the session that launched it: its logs go to files, and
-the unit `kindle-neon-q38-pipe-holder` keeps its output pipe open and exits
-with it. **It does depend on the login:** lingering is off, so logging the user
-out or rebooting ends it. A stopped run cannot be resumed (checkpoints omit
-replay). To lend the card, `systemctl --user freeze kindle-neon-q38-R41`, later
-`thaw`.
+`R37`'s command on seed 41011
+([declaration](experiments/2026-12-24-neon-single-command-restart-second-seed.md))
+ended cleanly at 21:03 UTC December 24 after 14.9 hours: guard passed, exit 0,
+one restart at 1.2M, 399,955 learner reports, none non-finite, no GPU fault,
+final checkpoint `final/6400000` written. **Its evaluation has not been
+launched**, and the card has no Kindle job.
 
 ### Next steps, in order
 
@@ -46,12 +43,7 @@ All paths are under `N=/x/Temp/kindle-neon-20261216`. The queue maker and the
 reader were written and tested before the result existed
 (`sources-39.sha256`); do not edit them.
 
-1. **Confirm a clean end.** `$N/guards-q38-R41/result.json` says `complete`;
-   the `result.json` in the `train-…` directory beside it has
-   `host_guard_passed` true and `child_exit_code` 0; the last line of
-   `$N/R41-*/train.jsonl` is `run_end` at `run_step` 6400000. No GPU fault:
-   `journalctl -k --since "2026-12-24 06:10 UTC"` shows no amdgpu ring timeout,
-   page fault or reset. A fault stops GPU work until the user reviews it.
+1. **Confirm a clean end.** Done at 21:04 UTC December 24 (above).
 2. **Check the host.** `/proc/sys/kernel/random/boot_id` is still
    `18e65cf3-…` (after a reboot, rebuild the queue's host block and run a boot
    smoke first); `/sys/class/drm/card0/device/mem_info_vram_used` is near

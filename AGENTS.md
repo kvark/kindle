@@ -259,7 +259,7 @@ runs](docs/results/2026-12-22-neon-live-encoder-runs.md); root
   ([report](docs/results/2026-12-24-neon-single-command-restart.md)). **Not
   recorded as the goal reached:** whether a run that replaces its agent once
   fits `NEON-PLAN.md`'s gate is an open question to the user.
-- Running since December 24: `queue-38-R41.json`, the same command on seed
+- Trained December 24, clean, not yet evaluated: `queue-38-R41.json`, the same command on seed
   41011 ([declaration](docs/experiments/2026-12-24-neon-single-command-restart-second-seed.md)).
   Its evaluation is prepared, not launched: `make_queue39.py` and
   `scratch-scripts/r41.py`, steps in the [handover](docs/handover.md).
@@ -426,7 +426,7 @@ December 11).
   `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
   description is limited to 65,536 characters, so keep its status
   section current in place (last text sent:
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261224b.md`).
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261224c.md`).
 
 ### World-model track and parked work
 
