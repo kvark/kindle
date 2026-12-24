@@ -8,8 +8,9 @@ available. Only the user merges PRs; commits and pushes are allowed.
 
 ## Start here
 
-- [Machine handover](docs/handover.md): source branches, build instructions,
-  shared checkpoint/evidence package and unfinished work.
+- [Handover](docs/handover.md): **start with its December 24 section** (the
+  running job, the next steps with commands, what exists only on this
+  machine); then source branches, build instructions and the older package.
 - [Roadmap](docs/kindle_single_life_dreamer_plan.md): results, priorities and gates.
 - [PR31](https://github.com/kvark/kindle/pull/31): live status dashboard. Update its
   description when status changes; do not create a separate STATUS.md.
@@ -260,6 +261,8 @@ runs](docs/results/2026-12-22-neon-live-encoder-runs.md); root
   fits `NEON-PLAN.md`'s gate is an open question to the user.
 - Running since December 24: `queue-38-R41.json`, the same command on seed
   41011 ([declaration](docs/experiments/2026-12-24-neon-single-command-restart-second-seed.md)).
+  Its evaluation is prepared, not launched: `make_queue39.py` and
+  `scratch-scripts/r41.py`, steps in the [handover](docs/handover.md).
 - `--encoder-transplant` fills only the raw encoder. With a live encoder the
   EMA target and shadow copies start random, which their warm-up removes
   within 100 updates, so no code change is needed.
@@ -423,7 +426,7 @@ December 11).
   `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
   description is limited to 65,536 characters, so keep its status
   section current in place (last text sent:
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261224.md`).
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261224b.md`).
 
 ### World-model track and parked work
 

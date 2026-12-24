@@ -147,7 +147,8 @@ the declared cohorts, median 462.5, and 335 of 576 with a second set that alone
 reads 153 ([report](results/2026-12-24-neon-single-command-restart.md)). Whether
 one restart fits the goal is the user's to say. `R41` repeats the command on a
 second seed
-([declaration](experiments/2026-12-24-neon-single-command-restart-second-seed.md)).
+([declaration](experiments/2026-12-24-neon-single-command-restart-second-seed.md));
+it is running, and the steps to read it are in the [handover](handover.md).
 
 
 ## Breakout ledger, November 10 to December 11
