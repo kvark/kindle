@@ -2,7 +2,11 @@
 
 use super::super::acting_gpu::ActingGpu;
 use super::*;
-use crate::vision::{levjepa::LeVJepaPerception, preprocess_gpu::GpuFrame};
+use crate::dreamer::ObservationKind;
+use crate::vision::{
+    levjepa::LeVJepaPerception,
+    preprocess_gpu::{GpuFrame, GpuPreprocessor},
+};
 
 struct LiveStream {
     policy_rng: StdRng,
@@ -15,10 +19,21 @@ struct LiveStream {
 pub(super) struct VectorCore {
     acting: ActingGpu,
     copies: DeviceCopies,
-    pub(super) learner: DreamerCore,
+    pub(super) learner: Box<DreamerCore>,
     streams: Vec<LiveStream>,
     observe: Session,
     policy: Session,
+    diagnostics: Option<Session>,
+    action_temperature: Option<f32>,
+    action_unimix: Option<f32>,
+    use_ema_acting: bool,
+}
+
+fn check_action_temperature(temperature: f32) -> Result<(), &'static str> {
+    if !temperature.is_normal() || temperature <= 0.0 {
+        return Err("action temperature must be a positive normal finite F32 value");
+    }
+    Ok(())
 }
 
 fn check_capacity(config: &DreamerConfig, streams: usize) -> Result<(), &'static str> {
@@ -75,7 +90,16 @@ fn select_action(
 }
 
 impl VectorCore {
-    fn new(mut learner: DreamerCore, streams: usize) -> Self {
+    fn new(learner: DreamerCore, streams: usize) -> Self {
+        Self::new_with_ema(learner, streams, false)
+    }
+
+    fn new_restored(learner: DreamerCore, streams: usize) -> Self {
+        let use_ema = learner.learner_step > 0 || learner.environment_step > 0;
+        Self::new_with_ema(learner, streams, use_ema)
+    }
+
+    fn new_with_ema(mut learner: DreamerCore, streams: usize, use_ema_acting: bool) -> Self {
         check_capacity(&learner.config, streams).unwrap();
         assert_eq!(learner.replay_len(), 0);
         learner.collection_streams = streams;
@@ -100,8 +124,16 @@ impl VectorCore {
             Mode::Inference,
             false,
         );
-        share_matching(&mut learner.world_train, &mut observe, "world.");
-        share_matching(&mut learner.behavior_train, &mut policy, "behavior.actor.");
+        if use_ema_acting && config.world_ema_rate.is_some() {
+            share_matching(&mut learner.world_observe_live, &mut observe, "world.");
+        } else {
+            share_matching(&mut learner.world_train, &mut observe, "world.");
+        }
+        if use_ema_acting && config.policy_ema_rate.is_some() {
+            share_matching(&mut learner.policy_live, &mut policy, "behavior.actor.");
+        } else {
+            share_matching(&mut learner.behavior_train, &mut policy, "behavior.actor.");
+        }
         let acting = ActingGpu::new(Arc::clone(&learner.gpu), config, streams);
         let copies = DeviceCopies::new(Arc::clone(&learner.gpu));
         let size = config.network();
@@ -130,11 +162,38 @@ impl VectorCore {
         Self {
             acting,
             copies,
-            learner,
+            learner: Box::new(learner),
             streams,
             observe,
             policy,
+            diagnostics: None,
+            action_temperature: None,
+            action_unimix: None,
+            use_ema_acting,
         }
+    }
+
+    fn set_action_temperature_for_evaluation(
+        &mut self,
+        temperature: f32,
+    ) -> Result<(), &'static str> {
+        check_action_temperature(temperature)?;
+        if self.streams.iter().any(|stream| stream.active) {
+            return Err("action temperature must be selected before the first observation");
+        }
+        self.action_temperature = Some(temperature);
+        Ok(())
+    }
+
+    fn set_action_unimix_for_evaluation(&mut self, unimix: f32) -> Result<(), &'static str> {
+        if !(0.0..1.0).contains(&unimix) {
+            return Err("action unimix must be in [0, 1)");
+        }
+        if self.streams.iter().any(|stream| stream.active) {
+            return Err("action unimix must be selected before the first observation");
+        }
+        self.action_unimix = Some(unimix);
+        Ok(())
     }
 
     fn check_arrivals(&self, arrivals: impl Iterator<Item = (usize, FrameFlags, Reward)>) {
@@ -170,9 +229,9 @@ impl VectorCore {
         self.learner.replay.wait_device();
         let mut observations =
             vec![0.0; self.streams.len() * self.learner.config.observation_dim()];
+        let width = self.learner.config.observation_dim();
         for (id, observation, _, _) in &arrivals {
-            observations[id * Observation::LEN..(id + 1) * Observation::LEN]
-                .copy_from_slice(observation.as_slice());
+            observations[id * width..(id + 1) * width].copy_from_slice(observation.as_slice());
         }
         self.observe.set_input("observation", &observations);
         self.ingest_prepared(&arrivals.iter().map(|a| (a.0, a.2, a.3)).collect::<Vec<_>>())
@@ -248,8 +307,13 @@ impl VectorCore {
             self.observe.set_input(name, values);
         }
         self.observe.step();
-        self.acting
-            .posterior(&self.observe, &self.policy, &active, &draws);
+        self.acting.posterior(
+            &self.observe,
+            &self.policy,
+            &active,
+            &draws,
+            ActionMode::Sample,
+        );
         let frames: Vec<_> = arrivals
             .iter()
             .map(|&(id, flags, reward)| {
@@ -324,7 +388,18 @@ impl VectorCore {
                 ActionMode::Greedy => 0.0,
             })
             .collect();
-        let selected = self.acting.actions(&self.policy, &draws, mode, mask);
+        let (temperature, unimix) = self
+            .learner
+            .config
+            .acting_sampling_at(self.learner.learner_step);
+        let selected = self.acting.actions(
+            &self.policy,
+            &draws,
+            mode,
+            mask,
+            self.action_temperature.unwrap_or(temperature),
+            self.action_unimix.unwrap_or(unimix),
+        );
         let mut actions = vec![0.0; self.streams.len()];
         self.learner
             .readback
@@ -348,14 +423,85 @@ impl VectorCore {
     }
 
     pub(super) fn learn(&mut self) -> Option<LearnReport> {
+        assert!(
+            self.action_temperature.is_none() && self.action_unimix.is_none(),
+            "action temperature and unimix overrides are evaluation only"
+        );
         let mut report = self.learner.learn()?;
         self.sync_live(&mut report);
         Some(report)
     }
 
+    fn policy_inputs_and_logits(&mut self) -> Result<(Vec<f32>, Vec<f32>), &'static str> {
+        if self
+            .streams
+            .iter()
+            .any(|stream| !stream.active || stream.pending_action.is_none())
+        {
+            return Err("policy readback requires a pending action in every stream");
+        }
+        let rows = self.streams.len();
+        let config = &self.learner.config;
+        let mut features = vec![0.0; rows * config.feature_dim()];
+        let mut logits = vec![0.0; rows * config.action_count];
+        self.learner.readback.read_regions(&mut [
+            (self.policy.input_buffer("feature").unwrap(), &mut features),
+            (self.policy.output_buffer(0).unwrap(), &mut logits),
+        ]);
+        Ok((features, logits))
+    }
+
+    fn behavior_predictions(&mut self) -> Result<(Vec<f32>, Vec<f32>), &'static str> {
+        if self
+            .streams
+            .iter()
+            .any(|stream| !stream.active || stream.pending_action.is_none())
+        {
+            return Err("behavior predictions require a pending action in every stream");
+        }
+        let learner = &mut *self.learner;
+        let config = &learner.config;
+        let rows = self.streams.len();
+        let session = self.diagnostics.get_or_insert_with(|| {
+            let mut session = build_session(
+                &behavior::build_diagnostic_graph(config, rows),
+                &learner.gpu,
+                Mode::Inference,
+                false,
+            );
+            share_matching(&mut learner.behavior_train, &mut session, "behavior.value.");
+            share_matching(&mut learner.world_train, &mut session, "world.exploration.");
+            session
+        });
+        sync_matching(&learner.behavior_train, session, "behavior.value.");
+        sync_matching(&learner.world_train, session, "world.exploration.");
+        if config.uses_disagreement() {
+            let mut actions = vec![0.0; rows * config.action_count];
+            for (row, stream) in self.streams.iter().enumerate() {
+                actions[row * config.action_count + stream.pending_action.unwrap()] = 1.0;
+            }
+            session.set_input("action", &actions);
+        }
+        self.copies.copy(&[DeviceCopy {
+            source: (&self.policy, ExternalSlot::Input("feature")),
+            target: (session, "feature"),
+            target_offset_bytes: 0,
+        }]);
+        session.step();
+        let mut logits = vec![0.0; rows * config.value_bins];
+        let mut bonuses = vec![0.0; rows];
+        learner
+            .readback
+            .read_many(&mut [(session, 0, &mut logits), (session, 1, &mut bonuses)]);
+        for bonus in &mut bonuses {
+            *bonus *= config.intrinsic_reward_scale;
+        }
+        Ok((decode_rows(&logits, rows, &learner.bins), bonuses))
+    }
+
     pub(super) fn read_diagnostics(&mut self) {
         assert_eq!(self.streams.len(), 1);
-        let learner = &mut self.learner;
+        let learner = &mut *self.learner;
         learner.readback.read_regions(&mut [
             (
                 self.policy.input_buffer("feature").unwrap(),
@@ -382,6 +528,10 @@ impl VectorCore {
     }
 
     fn learn_scheduled(&mut self, maximum_updates: usize) -> Vec<LearnReport> {
+        assert!(
+            self.action_temperature.is_none() && self.action_unimix.is_none(),
+            "action temperature and unimix overrides are evaluation only"
+        );
         let mut reports = self.learner.learn_scheduled(maximum_updates);
         if let Some(last) = reports.last_mut() {
             self.sync_live(last);
@@ -391,14 +541,20 @@ impl VectorCore {
 
     fn sync_live(&mut self, last: &mut LearnReport) {
         let started = Instant::now();
-        sync_matching(&self.learner.world_train, &mut self.observe, "world.");
+        let world_source = if self.use_ema_acting && self.learner.config.world_ema_rate.is_some() {
+            &self.learner.world_observe_live
+        } else {
+            &self.learner.world_train
+        };
+        sync_matching(world_source, &mut self.observe, "world.");
         let world = started.elapsed().as_secs_f64();
         let started = Instant::now();
-        sync_matching(
-            &self.learner.behavior_train,
-            &mut self.policy,
-            "behavior.actor.",
-        );
+        let actor_source = if self.use_ema_acting && self.learner.config.policy_ema_rate.is_some() {
+            &self.learner.policy_live
+        } else {
+            &self.learner.behavior_train
+        };
+        sync_matching(actor_source, &mut self.policy, "behavior.actor.");
         let behavior = started.elapsed().as_secs_f64();
         last.timing.world_sync_seconds += world;
         last.timing.behavior_sync_seconds += behavior;
@@ -420,6 +576,11 @@ impl FeatureVectorAgent {
     pub fn new(config: DreamerConfig, streams: usize) -> Result<Self, Box<dyn std::error::Error>> {
         config.check()?;
         check_capacity(&config, streams)?;
+        if config.observation_kind != ObservationKind::Features {
+            return Err(
+                "FeatureVectorAgent requires supplied features, not pixel/causal replay".into(),
+            );
+        }
         Ok(Self {
             core: VectorCore::new(DreamerCore::new(config)?, streams),
         })
@@ -484,14 +645,92 @@ impl Drop for FeatureVectorAgent {
     }
 }
 
-/// Multiple independent environments using one frozen LeVJEPA and Dreamer learner.
-/// Dense perception, posterior and policy inference are batched on the GPU.
+enum VectorPerception {
+    Causal(Box<LeVJepaPerception>),
+    Learned(Box<GpuPreprocessor>),
+}
+
+impl VectorPerception {
+    fn ingest(
+        &mut self,
+        core: &mut VectorCore,
+        frames: &[(usize, &RgbFrame)],
+        metadata: &[(usize, FrameFlags, Reward)],
+    ) -> Vec<Reward> {
+        match self {
+            Self::Causal(perception) => {
+                let frames = frames
+                    .iter()
+                    .zip(metadata)
+                    .map(|(&(id, frame), &(_, flags, _))| (id, frame, flags.is_first))
+                    .collect::<Vec<_>>();
+                perception.submit_frames_rgb8(&frames);
+                core.ingest_encoded(perception, metadata)
+            }
+            Self::Learned(pixels) => {
+                core.acting.wait();
+                core.learner.replay.wait_device();
+                let frames = frames
+                    .iter()
+                    .map(|&(id, frame)| (id, frame.pixels(), frame.width(), frame.height()))
+                    .collect::<Vec<_>>();
+                pixels.cpu_frames(&mut core.observe, &frames);
+                core.ingest_prepared(metadata)
+            }
+        }
+    }
+}
+
+/// Independent environments sharing one batched GPU perception/policy and learner.
+/// Frozen LeVJEPA retains features; the jointly learned CNN retains RGB pixels.
 pub struct VectorDreamerAgent {
-    perception: LeVJepaPerception,
+    perception: VectorPerception,
     pub(super) core: VectorCore,
 }
 
 impl VectorDreamerAgent {
+    pub fn learned_rgb(
+        config: DreamerConfig,
+        streams: usize,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        config.check()?;
+        check_capacity(&config, streams)?;
+        if !config.observation_kind.is_rgb() {
+            return Err(
+                "learned RGB requires observation_kind=rgb32, rgb48, rgb64 or rgb96".into(),
+            );
+        }
+        let side = config.observation_grid();
+        let learner = DreamerCore::new(config)?;
+        let pixels = GpuPreprocessor::rgb(Arc::clone(&learner.gpu), streams, side);
+        Ok(Self {
+            perception: VectorPerception::Learned(Box::new(pixels)),
+            core: VectorCore::new(learner, streams),
+        })
+    }
+
+    pub fn restore_rgb(
+        checkpoint: impl AsRef<Path>,
+        streams: usize,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let metadata = read_checkpoint_metadata(checkpoint.as_ref())?;
+        check_capacity(&metadata.config, streams)?;
+        if !metadata.config.observation_kind.is_rgb() || metadata.perception.is_some() {
+            return Err("checkpoint is not a jointly learned RGB model".into());
+        }
+        let gpu = Arc::new(crate::init_gpu_context()?);
+        let pixels = GpuPreprocessor::rgb(
+            Arc::clone(&gpu),
+            streams,
+            metadata.config.observation_grid(),
+        );
+        let learner = DreamerCore::restore_with_gpu(checkpoint.as_ref(), gpu, metadata)?;
+        Ok(Self {
+            perception: VectorPerception::Learned(Box::new(pixels)),
+            core: VectorCore::new_restored(learner, streams),
+        })
+    }
+
     pub fn new(
         config: DreamerConfig,
         streams: usize,
@@ -513,6 +752,9 @@ impl VectorDreamerAgent {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         config.check()?;
         check_capacity(&config, streams)?;
+        if config.observation_kind != ObservationKind::Features {
+            return Err("frozen LeVJEPA requires feature observations".into());
+        }
         let architecture = kind
             .levjepa_architecture()
             .ok_or("vector perception requires LeVJEPA")?;
@@ -522,7 +764,7 @@ impl VectorDreamerAgent {
         let gpu = Arc::new(crate::init_gpu_context()?);
         let perception = LeVJepaPerception::load_batched_with_architecture(
             architecture,
-            encoder_checkpoint,
+            encoder_checkpoint.as_ref(),
             streams,
             Some(Arc::clone(&gpu)),
             None,
@@ -530,7 +772,7 @@ impl VectorDreamerAgent {
         let mut learner = DreamerCore::with_gpu(config, gpu);
         learner.perception_identity = Some(identity);
         Ok(Self {
-            perception,
+            perception: VectorPerception::Causal(Box::new(perception)),
             core: VectorCore::new(learner, streams),
         })
     }
@@ -564,8 +806,8 @@ impl VectorDreamerAgent {
         )?;
         let learner = DreamerCore::restore_with_gpu(checkpoint.as_ref(), gpu, metadata)?;
         Ok(Self {
-            perception,
-            core: VectorCore::new(learner, streams),
+            perception: VectorPerception::Causal(Box::new(perception)),
+            core: VectorCore::new_restored(learner, streams),
         })
     }
 
@@ -619,18 +861,52 @@ impl VectorDreamerAgent {
         };
         self.core
             .check_arrivals(frames.iter().map(|(id, _)| (*id, flags, Reward::default())));
-        let arrivals: Vec<_> = frames
-            .iter()
-            .map(|(id, frame)| (*id, *frame, true))
-            .collect();
-        self.perception.submit_frames_rgb8(&arrivals);
-        self.core.ingest_encoded(
-            &self.perception,
+        self.perception.ingest(
+            &mut self.core,
+            frames,
             &frames
                 .iter()
                 .map(|(id, _)| (*id, flags, Reward::default()))
                 .collect::<Vec<_>>(),
         );
+    }
+
+    /// Critic values and scaled intrinsic bonuses for the exact live beliefs and
+    /// selected actions. Call after act, before observe. No RNG or state update.
+    pub fn behavior_predictions(&mut self) -> Result<(Vec<f32>, Vec<f32>), &'static str> {
+        self.core.behavior_predictions()
+    }
+
+    /// Read the exact live actor inputs and raw logits after act, before observe.
+    /// Both arrays are row-major by stream; logits precede temperature and unimix.
+    /// This only copies existing buffers: no forward pass, RNG or state update.
+    pub fn policy_inputs_and_logits(&mut self) -> Result<(Vec<f32>, Vec<f32>), &'static str> {
+        self.core.policy_inputs_and_logits()
+    }
+
+    /// Set the action softmax temperature before the first observation. This
+    /// disables learning for this instance and leaves checkpoints unchanged.
+    /// Posterior sampling and the number of action RNG draws are unaffected.
+    pub fn set_action_temperature_for_evaluation(
+        &mut self,
+        temperature: f32,
+    ) -> Result<(), &'static str> {
+        self.core.set_action_temperature_for_evaluation(temperature)
+    }
+
+    pub fn action_temperature(&self) -> Option<f32> {
+        self.core.action_temperature
+    }
+
+    /// Replace the uniform mix of the acting distribution before the first
+    /// observation. This disables learning for this instance and leaves
+    /// checkpoints unchanged.
+    pub fn set_action_unimix_for_evaluation(&mut self, unimix: f32) -> Result<(), &'static str> {
+        self.core.set_action_unimix_for_evaluation(unimix)
+    }
+
+    pub fn action_unimix(&self) -> Option<f32> {
+        self.core.action_unimix
     }
 
     pub fn act(&mut self, mode: ActionMode) -> Vec<usize> {
@@ -659,13 +935,12 @@ impl VectorDreamerAgent {
     pub(super) fn observe_refs(&mut self, transitions: &[(usize, &Transition)]) -> Vec<Reward> {
         self.core
             .check_arrivals(transitions.iter().map(|(id, t)| (*id, t.flags(), t.reward)));
-        let arrivals: Vec<_> = transitions
-            .iter()
-            .map(|(id, t)| (*id, &t.frame, false))
-            .collect();
-        self.perception.submit_frames_rgb8(&arrivals);
-        self.core.ingest_encoded(
-            &self.perception,
+        self.perception.ingest(
+            &mut self.core,
+            &transitions
+                .iter()
+                .map(|(id, t)| (*id, &t.frame))
+                .collect::<Vec<_>>(),
             &transitions
                 .iter()
                 .map(|(id, t)| (*id, t.flags(), t.reward))
@@ -687,13 +962,24 @@ impl VectorDreamerAgent {
     ) -> Vec<Reward> {
         let metadata: Vec<_> = arrivals.iter().map(|a| (a.0, a.2, a.3)).collect();
         self.core.check_arrivals(metadata.iter().copied());
-        self.perception.submit_frames_gpu8(
-            &arrivals
-                .iter()
-                .map(|a| (a.0, a.1, a.2.is_first))
-                .collect::<Vec<_>>(),
-        );
-        let rewards = self.core.ingest_encoded(&self.perception, &metadata);
+        let frames = arrivals.iter().map(|a| (a.0, a.1)).collect::<Vec<_>>();
+        let rewards = match &mut self.perception {
+            VectorPerception::Causal(perception) => {
+                perception.submit_frames_gpu8(
+                    &arrivals
+                        .iter()
+                        .map(|a| (a.0, a.1, a.2.is_first))
+                        .collect::<Vec<_>>(),
+                );
+                self.core.ingest_encoded(perception, &metadata)
+            }
+            VectorPerception::Learned(pixels) => {
+                self.core.acting.wait();
+                self.core.learner.replay.wait_device();
+                pixels.gpu_frames(&mut self.core.observe, &frames);
+                self.core.ingest_prepared(&metadata)
+            }
+        };
         // GpuFrame's borrowed capture ownership ends on return. No data readback.
         self.core.acting.wait();
         rewards
@@ -702,6 +988,11 @@ impl VectorDreamerAgent {
     pub fn learn_scheduled(&mut self, maximum_updates: usize) -> Vec<LearnReport> {
         self.core.learn_scheduled(maximum_updates)
     }
+
+    pub fn learn(&mut self) -> Option<LearnReport> {
+        self.core.learn()
+    }
+
     pub fn save_checkpoint(&mut self, path: impl AsRef<Path>) -> io::Result<()> {
         self.core.learner.save_checkpoint(path)
     }
@@ -718,6 +1009,654 @@ impl Drop for VectorDreamerAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evaluation_temperature_rejects_non_normal_or_nonpositive_values() {
+        for value in [
+            0.0,
+            -0.0,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::from_bits(1),
+        ] {
+            assert!(check_action_temperature(value).is_err());
+        }
+        for value in [f32::MIN_POSITIVE, 0.5, 1.0, 2.0, f32::MAX] {
+            assert!(check_action_temperature(value).is_ok());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires GPU; action temperature, masks, RNG and frozen-only guards"]
+    fn action_temperature_matches_probabilities_and_blocks_learning() {
+        let mut config = config();
+        config.actor_unimix = 0.1;
+        assert_eq!(config.action_count, 3);
+        let mut agent = FeatureVectorAgent::new(config.clone(), 2).unwrap();
+        assert_eq!(agent.core.action_temperature, None);
+        for value in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::from_bits(1)] {
+            assert!(
+                agent
+                    .core
+                    .set_action_temperature_for_evaluation(value)
+                    .is_err()
+            );
+            assert_eq!(agent.core.action_temperature, None);
+        }
+        agent
+            .core
+            .set_action_temperature_for_evaluation(1.0)
+            .unwrap();
+        for scheduled in [false, true] {
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if scheduled {
+                        agent.core.learn_scheduled(1);
+                    } else {
+                        agent.core.learn();
+                    }
+                }))
+                .is_err()
+            );
+        }
+        agent
+            .core
+            .set_action_temperature_for_evaluation(0.5)
+            .unwrap();
+        agent.core.learner.behavior_train.set_parameter(
+            "behavior.actor.out.weight",
+            &vec![0.0; config.network().units * 3],
+        );
+        agent
+            .core
+            .learner
+            .behavior_train
+            .set_parameter("behavior.actor.out.bias", &[0.0, 0.5, -0.5]);
+        agent.begin_episodes((0..2).map(|id| (id, observation(id, 0))).collect());
+        assert!(
+            agent
+                .core
+                .set_action_temperature_for_evaluation(0.5)
+                .is_err()
+        );
+        agent.core.policy.step();
+        agent.core.policy.wait();
+        agent.core.acting.wait();
+        let mut logits = vec![0.0; 6];
+        agent.core.policy.read_output_by_index(0, &mut logits);
+        for row in logits.chunks(3) {
+            for (&actual, expected) in row.iter().zip([0.0, 0.5, -0.5]) {
+                assert!((actual - expected).abs() < 1e-5);
+            }
+        }
+        let expected =
+            |values: &[f32], draw: f32, temperature: f32, mask: Option<&[bool]>, mode| {
+                let allowed = |i| mask.is_none_or(|m| m[i]);
+                let maximum = values
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| allowed(*i))
+                    .map(|(_, &x)| f64::from(x))
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let weights: Vec<f64> = values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &x)| {
+                        if allowed(i) {
+                            ((f64::from(x) - maximum) / f64::from(temperature)).exp()
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect();
+                let normalizer: f64 = weights.iter().sum();
+                let count = (0..values.len()).filter(|&i| allowed(i)).count();
+                let probabilities: Vec<f64> = weights
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &weight)| {
+                        if allowed(i) {
+                            (1.0 - f64::from(config.actor_unimix)) * weight / normalizer
+                                + f64::from(config.actor_unimix) / count as f64
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect();
+                if mode == ActionMode::Greedy {
+                    let maximum = probabilities
+                        .iter()
+                        .copied()
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    return probabilities.iter().position(|&p| p == maximum).unwrap();
+                }
+                let mut cumulative = 0.0;
+                for (i, p) in probabilities.iter().enumerate() {
+                    cumulative += p;
+                    if f64::from(draw) < cumulative {
+                        return i;
+                    }
+                }
+                unreachable!("normalized categorical draw");
+            };
+        let mask = [true, false, true, true, true, false];
+        for temperature in [f32::MIN_POSITIVE, 0.5, 1.0, 2.0, f32::MAX] {
+            for mode in [ActionMode::Sample, ActionMode::Greedy] {
+                for masked in [false, true] {
+                    for draw in [
+                        0.013, 0.097, 0.173, 0.281, 0.431, 0.589, 0.743, 0.887, 0.983,
+                    ] {
+                        let selected = agent.core.acting.actions(
+                            &agent.core.policy,
+                            &[draw; 2],
+                            mode,
+                            masked.then_some(&mask),
+                            temperature,
+                            config.actor_unimix,
+                        );
+                        let mut actions = [0.0; 2];
+                        agent
+                            .core
+                            .learner
+                            .readback
+                            .read_regions(&mut [(selected, &mut actions)]);
+                        for (id, &action) in actions.iter().enumerate() {
+                            let expected = expected(
+                                &logits[id * 3..id * 3 + 3],
+                                draw,
+                                temperature,
+                                masked.then_some(&mask[id * 3..id * 3 + 3]),
+                                mode,
+                            );
+                            assert_eq!(
+                                action, expected as f32,
+                                "temperature={temperature} mask={masked} draw={draw}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for round in 0..2 {
+            let mut rngs: Vec<_> = agent
+                .core
+                .streams
+                .iter()
+                .map(|s| s.policy_rng.clone())
+                .collect();
+            let before_posterior: Vec<_> = agent
+                .core
+                .streams
+                .iter()
+                .map(|s| s.posterior_rng.clone().random::<u64>())
+                .collect();
+            let draws: Vec<f32> = rngs.iter_mut().map(|rng| rng.random()).collect();
+            let actions = agent.act(ActionMode::Sample);
+            for id in 0..2 {
+                assert_eq!(
+                    actions[id],
+                    expected(
+                        &logits[id * 3..id * 3 + 3],
+                        draws[id],
+                        0.5,
+                        None,
+                        ActionMode::Sample
+                    )
+                );
+                assert_eq!(
+                    agent.core.streams[id].policy_rng.clone().random::<u64>(),
+                    rngs[id].random::<u64>()
+                );
+                assert_eq!(
+                    agent.core.streams[id].posterior_rng.clone().random::<u64>(),
+                    before_posterior[id]
+                );
+            }
+            agent.observe(
+                (0..2)
+                    .map(|id| {
+                        (
+                            id,
+                            observation(id, 1),
+                            FrameFlags {
+                                is_last: true,
+                                is_terminal: true,
+                                ..Default::default()
+                            },
+                            Reward::default(),
+                        )
+                    })
+                    .collect(),
+            );
+            assert!(
+                agent
+                    .core
+                    .set_action_temperature_for_evaluation(1.0)
+                    .is_err()
+            );
+            if round == 0 {
+                agent.begin_episodes((0..2).map(|id| (id, observation(id, 100))).collect());
+            }
+        }
+        assert_eq!(agent.core.learner.config, config);
+        assert_eq!(agent.learner().learner_step(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires GPU; exact live actor buffers and readback state invariance"]
+    fn tiny_policy_readback_preserves_live_state_and_action_rng() {
+        let mut config = DreamerConfig::tiny(3);
+        config.train_ratio = 0.0;
+        let mut agent = FeatureVectorAgent::new(config.clone(), 3).unwrap();
+        assert!(agent.core.policy_inputs_and_logits().is_err());
+        agent.begin_episodes((0..3).map(|id| (id, observation(id, 0))).collect());
+        assert!(agent.core.policy_inputs_and_logits().is_err());
+        let rngs = |core: &VectorCore| {
+            core.streams
+                .iter()
+                .map(|stream| {
+                    (
+                        stream.policy_rng.clone().random::<u64>(),
+                        stream.posterior_rng.clone().random::<u64>(),
+                        stream.pending_action,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        for step in 0..3 {
+            let actions = match step {
+                0 => agent.act(ActionMode::Greedy),
+                1 => agent.act(ActionMode::Sample),
+                _ => agent
+                    .core
+                    .act_with_overrides(ActionMode::Greedy, &[Some(2); 3])
+                    .unwrap(),
+            };
+            let before_rng = rngs(&agent.core);
+            let before_counters = (
+                agent.learner().environment_step(),
+                agent.learner().learner_step(),
+                agent.learner().replay_len(),
+            );
+            let snapshot = agent.core.policy_inputs_and_logits().unwrap();
+            assert_eq!(snapshot.0.len(), 3 * config.feature_dim());
+            assert_eq!(snapshot.1.len(), 9);
+            assert!(snapshot.0.iter().chain(&snapshot.1).all(|v| v.is_finite()));
+            assert_eq!(snapshot, agent.core.policy_inputs_and_logits().unwrap());
+            assert_eq!(before_rng, rngs(&agent.core));
+            assert_eq!(
+                before_counters,
+                (
+                    agent.learner().environment_step(),
+                    agent.learner().learner_step(),
+                    agent.learner().replay_len(),
+                )
+            );
+            assert_eq!(
+                snapshot.0,
+                (0..3)
+                    .flat_map(|id| agent.core.feature(id))
+                    .collect::<Vec<_>>()
+            );
+            if step == 0 {
+                assert_eq!(
+                    actions,
+                    snapshot.1.chunks(3).map(argmax).collect::<Vec<_>>()
+                );
+            } else if step == 2 {
+                assert_eq!(actions, vec![2; 3]);
+            }
+            agent.observe(
+                (0..3)
+                    .map(|id| {
+                        (
+                            id,
+                            observation(id, step + 1),
+                            FrameFlags::default(),
+                            Reward::default(),
+                        )
+                    })
+                    .collect(),
+            );
+            assert!(agent.core.policy_inputs_and_logits().is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires GPU; batched read-only live values and action-aligned bonuses"]
+    fn tiny_live_behavior_predictions_match_existing_heads_without_state_changes() {
+        for exploration in [false, true] {
+            let mut config = DreamerConfig::tiny(3);
+            config.train_ratio = 0.0;
+            config.disagreement_bonus = exploration;
+            config.intrinsic_reward_scale = if exploration { 0.7 } else { 0.0 };
+            let mut agent = FeatureVectorAgent::new(config.clone(), 3).unwrap();
+            assert!(agent.core.behavior_predictions().is_err());
+            agent.begin_episodes((0..3).map(|id| (id, observation(id, 0))).collect());
+            assert!(agent.core.behavior_predictions().is_err());
+            let actions = agent.act(ActionMode::Sample);
+            let states = (0..3)
+                .flat_map(|id| agent.core.feature(id))
+                .collect::<Vec<_>>();
+            let rngs = |core: &VectorCore| {
+                core.streams
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.policy_rng.clone().random::<u64>(),
+                            s.posterior_rng.clone().random::<u64>(),
+                            s.pending_action,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before_rng = rngs(&agent.core);
+            let before_counters = (
+                agent.learner().environment_step(),
+                agent.learner().learner_step(),
+                agent.learner().replay_len(),
+            );
+            let mut value = build_session(
+                &behavior::build_value_inference_graph(&config, 3),
+                &agent.core.learner.gpu,
+                Mode::Inference,
+                false,
+            );
+            let mut one_hot = vec![0.0; 9];
+            for (row, &action) in actions.iter().enumerate() {
+                one_hot[row * 3 + action] = 1.0;
+            }
+            for round in 0..2 {
+                // Also exercise synchronization after critic parameters change.
+                let mut bias = vec![0.0; config.value_bins];
+                bias[config.value_bins / 2 + 1] = 0.2 + round as f32;
+                agent
+                    .core
+                    .learner
+                    .behavior_train
+                    .set_parameter("behavior.value.out.bias", &bias);
+                let expected_bonus = if exploration {
+                    super::super::exploration::direct_bonus(
+                        &mut agent.core.learner,
+                        &states,
+                        &one_hot,
+                    )
+                    .into_iter()
+                    .map(|v| v * config.intrinsic_reward_scale)
+                    .collect::<Vec<_>>()
+                } else {
+                    vec![0.0; 3]
+                };
+                sync_matching(
+                    &agent.core.learner.behavior_train,
+                    &mut value,
+                    "behavior.value.",
+                );
+                value.set_input("feature", &states);
+                value.step();
+                value.wait();
+                let mut logits = vec![0.0; 3 * config.value_bins];
+                value.read_output_by_index(0, &mut logits);
+                let expected_value = decode_rows(&logits, 3, &agent.core.learner.bins);
+                let actual = agent.core.behavior_predictions().unwrap();
+                for (actual, expected) in actual
+                    .0
+                    .iter()
+                    .zip(&expected_value)
+                    .chain(actual.1.iter().zip(&expected_bonus))
+                {
+                    assert!(
+                        (actual - expected).abs() <= 2e-5 * expected.abs().max(1.0),
+                        "{actual} != {expected}"
+                    );
+                }
+                assert_eq!(actual, agent.core.behavior_predictions().unwrap());
+                assert_eq!(before_rng, rngs(&agent.core));
+                assert_eq!(
+                    before_counters,
+                    (
+                        agent.learner().environment_step(),
+                        agent.learner().learner_step(),
+                        agent.learner().replay_len()
+                    )
+                );
+                assert_eq!(
+                    states,
+                    (0..3)
+                        .flat_map(|id| agent.core.feature(id))
+                        .collect::<Vec<_>>()
+                );
+            }
+            agent.observe(
+                (0..3)
+                    .map(|id| {
+                        (
+                            id,
+                            observation(id, 1),
+                            FrameFlags::default(),
+                            Reward::default(),
+                        )
+                    })
+                    .collect(),
+            );
+            assert!(agent.core.behavior_predictions().is_err());
+        }
+    }
+
+    #[test]
+    fn rgb_configuration_refusals_precede_device_initialization() {
+        let config = DreamerConfig::tiny(3);
+        assert!(VectorDreamerAgent::learned_rgb(config.clone(), 2).is_err());
+        let mut rgb = config.clone();
+        rgb.observation_kind = ObservationKind::Rgb64;
+        assert!(VectorDreamerAgent::learned_rgb(rgb.clone(), 0).is_err());
+        assert!(FeatureVectorAgent::new(rgb.clone(), 2).is_err());
+        assert!(
+            VectorDreamerAgent::with_perception(
+                rgb.clone(),
+                2,
+                PerceptionKind::LeVJepaTiny,
+                "unused"
+            )
+            .is_err()
+        );
+        rgb.loss_scales.future_prediction = 0.25;
+        assert!(rgb.check().is_err());
+        rgb.loss_scales.future_prediction = 0.0;
+        rgb.visitation_bonus = true;
+        assert!(rgb.check().is_err());
+    }
+
+    #[test]
+    #[ignore = "requires GPU; joint RGB learning, pixel replay, stream isolation and restore"]
+    fn tiny_rgb_replay_is_reencoded_and_checkpoint_restores() {
+        check_rgb_replay_and_restore(false, false);
+    }
+
+    #[test]
+    #[ignore = "requires separately guarded GPU; CDP encoder learning, pixel replay, stream isolation and restore"]
+    fn tiny_cdp_replay_is_reencoded_and_checkpoint_restores() {
+        check_rgb_replay_and_restore(true, false);
+    }
+
+    #[test]
+    #[ignore = "requires GPU; CDP disagreement weights, replay and frozen restore"]
+    fn tiny_cdp_disagreement_checkpoint_restores() {
+        check_rgb_replay_and_restore(true, true);
+    }
+
+    fn check_rgb_replay_and_restore(cdp: bool, exploration: bool) {
+        let checkpoint = check_rgb_vector_replay_and_restore(cdp, exploration);
+        check_rgb_single_restore(&checkpoint);
+        fs::remove_dir_all(checkpoint).unwrap();
+    }
+
+    fn check_rgb_vector_replay_and_restore(cdp: bool, exploration: bool) -> std::path::PathBuf {
+        let mut config = DreamerConfig::tiny(3);
+        config.observation_kind = ObservationKind::Rgb64;
+        config.replay_capacity = 32;
+        config.train_ratio = 0.0;
+        config.disagreement_bonus = exploration;
+        config.intrinsic_reward_scale = f32::from(exploration);
+        if cdp {
+            config.loss_scales.reconstruction = 0.0;
+            config.loss_scales.future_prediction = 500.0;
+            config.encoder_learning_rate = Some(6e-6);
+            config.dynamics_learning_rate = Some(4e-4);
+        }
+        let mut agent = VectorDreamerAgent::learned_rgb(config.clone(), 2).unwrap();
+        if let Ok(expected) = std::env::var("KINDLE_EXPECT_DEVICE_NAME") {
+            assert_eq!(agent.gpu_device().device_name, expected);
+            assert!(!agent.gpu_device().is_software_emulated);
+            let memory = agent.gpu_memory_budget();
+            assert!(memory.budget_bytes.saturating_sub(memory.usage_bytes) >= 2 << 30);
+        }
+        let frame = |id: usize, time: usize| {
+            RgbFrame::new(
+                19,
+                13,
+                (0..19 * 13 * 3)
+                    .map(|i| ((i * 17 + time * 11 + id * 31) % 256) as u8)
+                    .collect(),
+            )
+        };
+        agent.begin_episodes(&[(0, frame(0, 0)), (1, frame(1, 0))]);
+        for time in 1..12 {
+            agent.act(ActionMode::Sample);
+            agent.observe(
+                &(0..2)
+                    .map(|id| {
+                        (
+                            id,
+                            Transition {
+                                frame: frame(id, time),
+                                reward: Reward {
+                                    extrinsic: (time % 3) as f32,
+                                    intrinsic: 0.0,
+                                },
+                                terminated: time == 11 && id == 0,
+                                truncated: false,
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let untouched = agent.core.feature(1);
+        agent.begin_episodes(&[(0, frame(0, 12))]);
+        assert_eq!(untouched, agent.core.feature(1));
+        let sample = |agent: &mut VectorDreamerAgent| {
+            agent
+                .core
+                .learner
+                .replay
+                .sample(&config, &mut StdRng::seed_from_u64(773))
+                .unwrap()
+        };
+        // Fresh-arrival sampling is a consumable queue, independent of RNG.
+        // Exhaust it before comparing the same seeded random replay windows.
+        for _ in 0..agent.replay_len() {
+            sample(&mut agent);
+        }
+        let before = sample(&mut agent);
+        assert!(before.observations.iter().all(|row| row.len()
+            == config.batch_size * config.observation_dim()
+            && row.iter().all(|x| (-0.5..=0.5).contains(x))));
+        let names = agent
+            .core
+            .learner
+            .world_train
+            .param_names()
+            .into_iter()
+            .filter(|name| name.starts_with("world.representation.encoder."))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let weights = agent.core.learner.world_train.read_params(&names);
+        let encoder_output = |agent: &mut VectorDreamerAgent| {
+            agent.core.observe.step();
+            agent.core.observe.wait();
+            let mut values = vec![0.0; 2 * config.encoded_observation_dim()];
+            agent.core.observe.read_output_by_index(3, &mut values);
+            values
+        };
+        let encoded_before = encoder_output(&mut agent);
+        let report = agent.core.learn().unwrap();
+        assert!(report.world.total_loss.is_finite());
+        if cdp {
+            assert_eq!(report.world.reconstruction_loss, 0.0);
+            assert!(report.world.future_prediction_loss > 0.0);
+            assert!(
+                !agent
+                    .core
+                    .learner
+                    .world_train
+                    .param_names()
+                    .iter()
+                    .any(|n| n.starts_with("world.decoder."))
+            );
+        } else {
+            assert!(report.world.reconstruction_loss > 0.0);
+        }
+        let updated = agent.core.learner.world_train.read_params(&names);
+        assert!(
+            weights
+                .iter()
+                .zip(&updated)
+                .all(|(a, b)| a != b && b.iter().all(|x| x.is_finite()))
+        );
+        assert_ne!(encoded_before, encoder_output(&mut agent));
+        assert_eq!(before.observations, sample(&mut agent).observations);
+        let moments = agent.core.learner.world_train.read_adam_states(&names);
+        let checkpoint =
+            std::env::temp_dir().join(format!("kindle-rgb-test-{}", std::process::id()));
+        assert!(!checkpoint.exists());
+        agent.save_checkpoint(&checkpoint).unwrap();
+        drop(agent);
+        let mut restored = VectorDreamerAgent::restore_rgb(&checkpoint, 2).unwrap();
+        assert_eq!(restored.config(), &config);
+        assert_eq!(restored.replay_len(), 0);
+        assert_eq!(restored.learner_step(), 1);
+        assert_eq!(
+            updated,
+            restored.core.learner.world_train.read_params(&names)
+        );
+        assert_eq!(
+            moments,
+            restored.core.learner.world_train.read_adam_states(&names)
+        );
+        restored.begin_episodes(&[(0, frame(0, 0)), (1, frame(1, 0))]);
+        restored.act(ActionMode::Greedy);
+        assert_eq!(
+            updated,
+            restored.core.learner.world_train.read_params(&names)
+        );
+        assert_eq!(
+            moments,
+            restored.core.learner.world_train.read_adam_states(&names)
+        );
+        drop(restored);
+        checkpoint
+    }
+
+    fn check_rgb_single_restore(checkpoint: &Path) {
+        let mut single = DreamerAgent::restore_rgb(checkpoint).unwrap();
+        single.begin_episode(&RgbFrame::new(19, 13, vec![127; 19 * 13 * 3]));
+        let width = single.core().config().encoded_observation_dim();
+        assert_eq!(single.encoded_observation().len(), width);
+        let prediction_width = single.core().config().prediction_dim();
+        let prediction = single.observation_prediction();
+        assert_eq!(prediction.len(), prediction_width);
+        assert!(prediction.iter().all(|x| x.is_finite()));
+        let before = single.latent_feature().to_vec();
+        let forecast = single.prior_state_rollout(&[1, 2]);
+        assert!(forecast.1.iter().all(|row| row.len() == prediction_width));
+        assert_eq!(forecast, single.prior_state_rollout(&[1, 2]));
+        assert_eq!(before, single.latent_feature());
+        assert_eq!(single.core().learner_step(), 1);
+    }
 
     #[test]
     fn action_overrides_validate_every_stream_before_mutation() {

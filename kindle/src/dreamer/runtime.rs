@@ -15,14 +15,56 @@ pub(crate) fn build_session(
     mode: Mode,
     skip_full_optimize: bool,
 ) -> Session {
+    build_session_with_policy(
+        graph,
+        gpu,
+        mode,
+        skip_full_optimize,
+        meganeura::CoopPolicy::Auto,
+    )
+}
+
+pub(crate) fn build_training_session(
+    graph: &Graph,
+    gpu: &Arc<blade_graphics::Context>,
+    config: &DreamerConfig,
+) -> Session {
+    build_session_with_policy(
+        graph,
+        gpu,
+        Mode::Training,
+        config.skip_full_optimize,
+        config.training_precision.coop_policy(),
+    )
+}
+
+fn build_session_with_policy(
+    graph: &Graph,
+    gpu: &Arc<blade_graphics::Context>,
+    mode: Mode,
+    skip_full_optimize: bool,
+    coop: meganeura::CoopPolicy,
+) -> Session {
     meganeura::build(
         graph,
         SessionConfig {
             mode,
             gpu: Some(Arc::clone(gpu)),
+            options: meganeura::CompileOptions {
+                conv_weight_splits: (mode == Mode::Training).then_some(
+                    meganeura::compile::ConvWeightSplits {
+                        workgroup_threshold: 256,
+                        reduction_chunk: 4096,
+                        max_partial_bytes: 128 << 20,
+                    },
+                ),
+                ..Default::default()
+            },
             skip_full_optimize: mode == Mode::Training && skip_full_optimize,
             runtime: meganeura::SessionOptions {
+                coop,
                 gpu_timing: meganeura::GpuOptions::from_env().timing,
+                wgsl_dump_dir: std::env::var("KINDLE_PROFILE_SHADER_DIR").ok(),
                 ..Default::default()
             },
             ..SessionConfig::default()
@@ -32,6 +74,24 @@ pub(crate) fn build_session(
 }
 
 pub(crate) fn initialize_d3(session: &mut Session, graph: &Graph, seed: u64) {
+    // Conv2d's flat OIHW storage does not encode fan-in in its parameter shape.
+    let convolution_fans = graph
+        .nodes()
+        .iter()
+        .filter_map(|node| {
+            if let Op::Conv2d {
+                in_channels,
+                kernel_h,
+                kernel_w,
+                ..
+            } = node.op
+                && let Op::Parameter { ref name } = graph.node(node.inputs[1]).op
+            {
+                return Some((name.as_str(), (in_channels * kernel_h * kernel_w) as usize));
+            }
+            None
+        })
+        .collect::<HashMap<_, _>>();
     let shapes = graph
         .nodes()
         .iter()
@@ -57,8 +117,11 @@ pub(crate) fn initialize_d3(session: &mut Session, graph: &Graph, seed: u64) {
             vec![1.0; size]
         } else if name.ends_with(".bias") {
             vec![0.0; size]
-        } else if name == "world.reward.out.weight" || name == "behavior.value.out.weight" {
-            // D3 initializes reward and value predictions to exactly zero.
+        } else if name == "world.reward.out.weight"
+            || name == "behavior.value.out.weight"
+            || name == "behavior.actor.residual.weight"
+        {
+            // Reward/value predictions and optional policy corrections start at zero.
             vec![0.0; size]
         } else {
             let output_scale = if name == "behavior.actor.out.weight" {
@@ -66,7 +129,10 @@ pub(crate) fn initialize_d3(session: &mut Session, graph: &Graph, seed: u64) {
             } else {
                 1.0
             };
-            let fan_in = d3_fan_in(shape);
+            let fan_in = convolution_fans
+                .get(name.as_str())
+                .copied()
+                .unwrap_or_else(|| d3_fan_in(shape));
             // Match reconstruction's spatial-head initialization in the causal
             // ablation. Only the trunk's smaller deterministic input differs.
             let initialization_name = match name.strip_prefix("world.future_predictor.") {
@@ -188,24 +254,22 @@ pub(crate) fn sync_matching_many(source: &Session, targets: &mut [&mut Session],
     }
 }
 
-pub(crate) fn ema_matching(source: &Session, target: &mut Session, prefix: &str, rate: f32) {
+pub(crate) fn ema_matching(source: &mut Session, target: &mut Session, prefix: &str, rate: f32) {
     assert!((0.0..0.5).contains(&rate));
     let names = source
         .param_names()
         .into_iter()
         .filter(|name| name.starts_with(prefix))
         .filter(|name| source.param_size(name) == target.param_size(name))
+        .map(str::to_owned)
         .collect::<Vec<_>>();
-    let source_values = source.read_params(&names);
-    let target_values = target.read_params(&names);
-    for ((name, source_values), mut target_values) in
-        names.into_iter().zip(source_values).zip(target_values)
-    {
-        for (target, source) in target_values.iter_mut().zip(source_values) {
-            *target = rate * source + (1.0 - rate) * *target;
-        }
-        target.set_parameter(name, &target_values);
-    }
+    target
+        .blend_parameters_from(
+            source,
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+            rate,
+        )
+        .expect("matching dense slow-critic parameters");
 }
 
 pub(crate) fn configure_d3_optimizer(
@@ -214,8 +278,47 @@ pub(crate) fn configure_d3_optimizer(
     learner_step: u64,
     learning_rate: f32,
 ) {
+    let encoder_frozen = config
+        .encoder_freeze_update
+        .is_some_and(|update| learner_step >= update);
+    if encoder_frozen {
+        session.set_lr_multiplier("world.representation.encoder.", 0.0);
+    } else {
+        let mut scale = config
+            .encoder_learning_rate
+            .map(|rate| rate / config.learning_rate);
+        if config
+            .learning_rate_drop_update
+            .is_some_and(|update| learner_step >= update)
+            && let Some(factor) = config.encoder_learning_rate_drop_factor
+        {
+            scale = Some(scale.unwrap_or(1.0) * factor);
+        }
+        if let Some(multiplier) = scale {
+            session.set_lr_multiplier("world.representation.encoder.", multiplier);
+        }
+    }
+    if let Some(rate) = config.dynamics_learning_rate {
+        for prefix in [
+            "world.dynamics.",
+            "world.representation.posterior.",
+            "world.future_predictor.",
+            "world.exploration.",
+        ] {
+            session.set_lr_multiplier(prefix, rate / config.learning_rate);
+        }
+    }
+    if config.actor_entropy_scheduled()
+        && session.has_input(crate::dreamer::behavior::NEGATIVE_ACTOR_ENTROPY)
+    {
+        session.set_input(
+            crate::dreamer::behavior::NEGATIVE_ACTOR_ENTROPY,
+            &[-config.actor_entropy_at(learner_step)],
+        );
+    }
     session.set_laprop(
-        d3_learning_rate(learning_rate, config.learning_rate_warmup, learner_step),
+        d3_learning_rate(learning_rate, config.learning_rate_warmup, learner_step)
+            * config.learning_rate_drop(learner_step),
         config.optimizer_beta1,
         config.optimizer_beta2,
         config.optimizer_epsilon,

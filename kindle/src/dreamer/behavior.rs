@@ -3,7 +3,7 @@
 use meganeura::{Graph, graph::NodeId};
 
 use super::config::DreamerConfig;
-use super::networks::{MlpHead, scale, sum, weighted_cross_entropy};
+use super::networks::{MlpHead, mixed_log_probabilities, scale, sum, weighted_cross_entropy};
 
 pub const LOSS_TOTAL: usize = 0;
 pub const LOSS_POLICY: usize = 1;
@@ -11,6 +11,18 @@ pub const LOSS_VALUE: usize = 2;
 pub const LOSS_REPLAY_VALUE: usize = 3;
 pub const POLICY_ENTROPY: usize = 4;
 pub const WEIGHTED_POLICY_ENTROPY: usize = 5;
+
+/// The actor's logits head over the latent feature.
+pub(crate) fn actor_head(graph: &mut Graph, config: &DreamerConfig) -> MlpHead {
+    MlpHead::new(
+        graph,
+        "behavior.actor",
+        config.feature_dim(),
+        config.network().units,
+        3,
+        config.action_count,
+    )
+}
 
 struct BehaviorModel {
     actor: MlpHead,
@@ -21,14 +33,7 @@ impl BehaviorModel {
     fn new(graph: &mut Graph, config: &DreamerConfig) -> Self {
         let units = config.network().units;
         Self {
-            actor: MlpHead::new(
-                graph,
-                "behavior.actor",
-                config.feature_dim(),
-                units,
-                3,
-                config.action_count,
-            ),
+            actor: actor_head(graph, config),
             value: MlpHead::new(
                 graph,
                 "behavior.value",
@@ -41,7 +46,7 @@ impl BehaviorModel {
     }
 }
 
-fn value_loss(
+pub(crate) fn value_loss(
     graph: &mut Graph,
     logits: NodeId,
     target: NodeId,
@@ -53,11 +58,82 @@ fn value_loss(
     graph.add(target_loss, slow_loss)
 }
 
-/// Joint actor/value update over imagined states plus D3's replay-value loss.
-///
+/// Name of the `[1]` input holding minus the actor entropy coefficient
+/// when `DreamerConfig::actor_entropy_scheduled`.
+pub(crate) const NEGATIVE_ACTOR_ENTROPY: &str = "negative_actor_entropy";
+
+/// The scheduled entropy coefficient's input, created once per graph; `None`
+/// keeps the coefficient a graph constant.
+pub(crate) fn negative_actor_entropy_input(
+    graph: &mut Graph,
+    config: &DreamerConfig,
+) -> Option<NodeId> {
+    config.actor_entropy_scheduled().then(|| {
+        let input = graph.input(NEGATIVE_ACTOR_ENTROPY, &[1]);
+        graph.stop_gradient(input)
+    })
+}
+
+/// Trajectory-weighted entropy times minus the entropy coefficient.
+pub(crate) fn entropy_bonus(
+    graph: &mut Graph,
+    config: &DreamerConfig,
+    weighted_entropy: NodeId,
+    negative_coefficient: Option<NodeId>,
+) -> NodeId {
+    match negative_coefficient {
+        Some(coefficient) => graph.mul(weighted_entropy, coefficient),
+        None => scale(graph, weighted_entropy, -config.actor_entropy),
+    }
+}
+
+/// Score-function loss, plus unweighted and trajectory-weighted entropy.
 /// `action_target` is `discount_weight * normalized_advantage * one_hot`.
-/// Cross entropy is linear in this target, yielding the exact score-function
-/// policy gradient for positive and negative advantages.
+/// `negative_entropy` is `negative_actor_entropy_input`'s node.
+pub(crate) fn policy_loss(
+    graph: &mut Graph,
+    config: &DreamerConfig,
+    actor_logits: NodeId,
+    action_target: NodeId,
+    weight: NodeId,
+    rows: usize,
+    negative_entropy: Option<NodeId>,
+) -> (NodeId, NodeId, NodeId) {
+    let log_probabilities = mixed_log_probabilities(
+        graph,
+        actor_logits,
+        rows,
+        config.action_count,
+        config.actor_unimix,
+    );
+    let probabilities = graph.exp(log_probabilities);
+    // Keep this reduction explicit. Meganeura's fused cross-entropy stores
+    // per-row partials for terminal losses, whereas this loss is composed with
+    // entropy and value terms and must remain a true scalar metric.
+    let score_loss = action_cross_entropy(graph, log_probabilities, action_target);
+    let p_log_p = graph.mul(probabilities, log_probabilities);
+    let entropy = graph.sum_inner(p_log_p);
+    let entropy = graph.neg(entropy);
+    let mean_entropy = graph.mean_all(entropy);
+    let weighted_entropy = graph.mul(entropy, weight);
+    let weighted_entropy = graph.mean_all(weighted_entropy);
+    let entropy_bonus = entropy_bonus(graph, config, weighted_entropy, negative_entropy);
+    let policy = graph.add(score_loss, entropy_bonus);
+    (policy, mean_entropy, weighted_entropy)
+}
+
+pub(crate) fn action_cross_entropy(
+    graph: &mut Graph,
+    log_probabilities: NodeId,
+    target: NodeId,
+) -> NodeId {
+    let terms = graph.mul(target, log_probabilities);
+    let loss = graph.sum_inner(terms);
+    let loss = graph.mean_all(loss);
+    graph.neg(loss)
+}
+
+/// Joint actor/value update over imagined states plus D3's replay-value loss.
 pub fn build_training_graph(
     config: &DreamerConfig,
     imagined_rows: usize,
@@ -78,34 +154,16 @@ pub fn build_training_graph(
 
     let actor_logits = model.actor.forward(&mut graph, imagined_feature);
     let value_logits = model.value.forward(&mut graph, imagined_feature);
-    let probabilities = graph.softmax(actor_logits);
-    let retained = graph.constant(
-        vec![1.0 - config.actor_unimix; imagined_rows * config.action_count],
-        &[imagined_rows, config.action_count],
+    let negative_entropy = negative_actor_entropy_input(&mut graph, config);
+    let (policy, mean_entropy, weighted_entropy) = policy_loss(
+        &mut graph,
+        config,
+        actor_logits,
+        action_target,
+        imagined_weight,
+        imagined_rows,
+        negative_entropy,
     );
-    let probabilities = graph.mul(probabilities, retained);
-    let uniform = graph.constant(
-        vec![config.actor_unimix / config.action_count as f32; imagined_rows * config.action_count],
-        &[imagined_rows, config.action_count],
-    );
-    let probabilities = graph.add(probabilities, uniform);
-    let mixed_logits = graph.log(probabilities);
-    // Keep this reduction explicit. Meganeura's fused cross-entropy stores
-    // per-row partials for terminal losses, whereas this loss is composed with
-    // entropy and value terms and must remain a true scalar metric.
-    let score_terms = graph.mul(action_target, mixed_logits);
-    let score_loss = graph.sum_inner(score_terms);
-    let score_loss = graph.mean_all(score_loss);
-    let score_loss = graph.neg(score_loss);
-    let log_probabilities = graph.log(probabilities);
-    let p_log_p = graph.mul(probabilities, log_probabilities);
-    let entropy = graph.sum_inner(p_log_p);
-    let entropy = graph.neg(entropy);
-    let mean_entropy = graph.mean_all(entropy);
-    let weighted_entropy = graph.mul(entropy, imagined_weight);
-    let weighted_entropy = graph.mean_all(weighted_entropy);
-    let entropy_bonus = scale(&mut graph, weighted_entropy, -config.actor_entropy);
-    let policy = graph.add(score_loss, entropy_bonus);
     let value = value_loss(
         &mut graph,
         value_logits,
@@ -131,18 +189,17 @@ pub fn build_training_graph(
     let weighted_policy = scale(&mut graph, policy, scales.policy);
     let weighted_value = scale(&mut graph, value, scales.value);
     let weighted_replay = scale(&mut graph, replay_value, scales.replay_value);
-    let total = sum(
-        &mut graph,
-        &[weighted_policy, weighted_value, weighted_replay],
-    );
-    graph.set_outputs(vec![
+    let losses = [weighted_policy, weighted_value, weighted_replay];
+    let total = sum(&mut graph, &losses);
+    let outputs = vec![
         total,
         policy,
         value,
         replay_value,
         mean_entropy,
         weighted_entropy,
-    ]);
+    ];
+    graph.set_outputs(outputs);
     graph
 }
 
@@ -165,14 +222,7 @@ pub fn build_actor_inference_graph(config: &DreamerConfig, batch: usize) -> Grap
     config.validate();
     assert!(batch > 0);
     let mut graph = Graph::new();
-    let actor = MlpHead::new(
-        &mut graph,
-        "behavior.actor",
-        config.feature_dim(),
-        config.network().units,
-        3,
-        config.action_count,
-    );
+    let actor = actor_head(&mut graph, config);
     let state = graph.input("feature", &[batch, config.feature_dim()]);
     let logits = actor.forward(&mut graph, state);
     graph.set_outputs(vec![logits]);
@@ -197,6 +247,32 @@ pub fn build_value_inference_graph(config: &DreamerConfig, batch: usize) -> Grap
     graph
 }
 
+/// Read-only critic and unscaled exploration bonus at the same live state/action.
+pub(crate) fn build_diagnostic_graph(config: &DreamerConfig, batch: usize) -> Graph {
+    config.validate();
+    assert!(batch > 0);
+    let mut graph = Graph::new();
+    let value = MlpHead::new(
+        &mut graph,
+        "behavior.value",
+        config.feature_dim(),
+        config.network().units,
+        3,
+        config.value_bins,
+    );
+    let state = graph.input("feature", &[batch, config.feature_dim()]);
+    let logits = value.forward(&mut graph, state);
+    let bonus = if config.uses_disagreement() {
+        let action = graph.input("action", &[batch, config.action_count]);
+        let ensemble = super::exploration::Disagreement::new(&mut graph, config);
+        ensemble.bonus(&mut graph, state, action)
+    } else {
+        graph.constant(vec![0.0; batch], &[batch, 1])
+    };
+    graph.set_outputs(vec![logits, bonus]);
+    graph
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -205,6 +281,40 @@ mod tests {
 
     use super::*;
     use crate::dreamer::runtime::{build_session, configure_d3_optimizer, initialize_d3};
+
+    #[test]
+    fn diagnostic_graph_has_only_critic_and_enabled_ensemble_parameters() {
+        for enabled in [false, true] {
+            let mut config = DreamerConfig::tiny(3);
+            config.disagreement_bonus = enabled;
+            config.intrinsic_reward_scale = 0.7;
+            let graph = build_diagnostic_graph(&config, 3);
+            assert_eq!(
+                graph.node(graph.outputs()[0]).ty.shape,
+                [3, config.value_bins]
+            );
+            assert_eq!(
+                graph
+                    .node(graph.outputs()[1])
+                    .ty
+                    .shape
+                    .iter()
+                    .product::<usize>(),
+                3
+            );
+            let mut ensemble = 0;
+            for node in graph.nodes() {
+                if let meganeura::graph::Op::Parameter { name } = &node.op {
+                    assert!(
+                        name.starts_with("behavior.value.")
+                            || name.starts_with("world.exploration.")
+                    );
+                    ensemble += usize::from(name.starts_with("world.exploration."));
+                }
+            }
+            assert_eq!(ensemble > 0, enabled);
+        }
+    }
 
     #[test]
     fn behavior_graphs_have_d3_heads() {
@@ -224,6 +334,42 @@ mod tests {
             value.node(value.outputs()[0]).ty.shape,
             vec![2, config.value_bins]
         );
+    }
+
+    #[test]
+    fn scheduled_actor_entropy_is_one_input_and_absent_by_default() {
+        let mut config = DreamerConfig::tiny(3);
+        let inputs = |graph: &Graph| {
+            graph.nodes().iter().filter(|node|
+            matches!(&node.op, meganeura::graph::Op::Input { name } if name == NEGATIVE_ACTOR_ENTROPY)).count()
+        };
+        let parameters = |graph: &Graph| {
+            graph
+                .nodes()
+                .iter()
+                .filter(|node| matches!(&node.op, meganeura::graph::Op::Parameter { .. }))
+                .count()
+        };
+        let baseline = build_training_graph(&config, 12, 6);
+        assert_eq!(inputs(&baseline), 0);
+        config.actor_entropy_drop_update = Some(10);
+        config.actor_entropy_drop_factor = Some(0.1);
+        let scheduled = build_training_graph(&config, 12, 6);
+        assert_eq!(inputs(&scheduled), 1);
+        assert_eq!(parameters(&scheduled), parameters(&baseline));
+        assert_eq!(scheduled.outputs().len(), baseline.outputs().len());
+        assert_eq!(scheduled.nodes().len(), baseline.nodes().len() + 1);
+        let (plan, _) = meganeura::compile_training_graph(&scheduled);
+        assert!(!plan.dispatches.is_empty());
+        config.actor_critic_gradient = true;
+        let world =
+            crate::dreamer::world::build_training_graph(&config, config.world_backprop_length);
+        assert_eq!(inputs(&world), 1);
+        config.actor_entropy_drop_update = None;
+        config.actor_entropy_drop_factor = None;
+        let world =
+            crate::dreamer::world::build_training_graph(&config, config.world_backprop_length);
+        assert_eq!(inputs(&world), 0);
     }
 
     #[test]
