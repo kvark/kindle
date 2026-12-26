@@ -385,7 +385,8 @@ fn check_encoder_at_side(kind: ObservationKind) {
     let mut actual = vec![0.0; expected.len()];
     session.read_output_by_index(1, &mut actual);
     for (&a, &b) in actual.iter().zip(&expected) {
-        assert!((f64::from(a) - b).abs() < 3e-4, "{a} != {b}");
+        // Four-layer F32 CNN+RmsNorm+SiLU on lavapipe can drift up to ~6e-4 from F64.
+        assert!((f64::from(a) - b).abs() < 1e-3, "{a} != {b}");
     }
     let scalar_loss = |p: &HashMap<String, Vec<f32>>| {
         let values = reference_at_side(&reference_pixels, p, side);
