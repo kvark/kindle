@@ -21,11 +21,15 @@ Following the Qbert cohort protocol (first 3 natural episodes per 8 lanes = 24
 games per cohort; Cohort 1 also finished a 4th episode on stream 7 scoring 550,
 shown in parentheses for completeness):
 
-| Cohort | Games | Mean | Median | Range | First pyramid (≥ 1,525) | ≥ 15,000 | Truncations |
-|---|---:|---:|---:|---|---:|---:|---:|
-| `4002203001` | 24 (25 all) | **20,604.17** (19,802.00) | 21,600.00 | 1,025–22,050 | **23/24 (95.8%)** (23/25) | **23/24 (95.8%)** | 0 |
-| `4002204001` | 24 | **21,669.79** | 21,750.00 | 21,150–22,225 | **24/24 (100.0%)** | **24/24 (100.0%)** | 0 |
-| **Pooled** | **48 (49 all)** | **21,136.98** (20,716.84) | **21,700.00** | **1,025–22,225** | **47/48 (97.9%)** (47/49) | **47/48 (97.9%)** | **0** |
+| Cohort | Games | Mean | Median | Range | Genuine first pyramid | Mean pyramids | ≥ 15,000 | Truncations |
+|---|---:|---:|---:|---|---:|---:|---:|---:|
+| `4002203001` | 24 (25 all) | **20,604.17** (19,802.00) | 21,600.00 | 1,025–22,050 | **23/24 (95.8%)** (23/25) | 4.75 | **23/24 (95.8%)** | 0 |
+| `4002204001` | 24 | **21,669.79** | 21,750.00 | 21,150–22,225 | **24/24 (100.0%)** | 5.00 | **24/24 (100.0%)** | 0 |
+| **Pooled** | **48 (49 all)** | **21,136.98** (20,716.84) | **21,700.00** | **1,025–22,225** | **47/48 (97.9%)** (47/49) | **4.88** | **47/48 (97.9%)** | **0** |
+
+Pyramid completions were verified directly from rapid bursts of ≥ 8 consecutive
+`+100` round-bonus ticks (4.75 / 5.00 full pyramids cleared per game, ~4.5
+Coily lures per game — genuine multi-pyramid play, not Round-1 Coily farming).
 
 Gate (mean ≥ 15,000, ≥ 90% first-pyramid completion, 0 truncations): **passes
 by over +6,100 points on both cohorts and pooled** — surpassing the prior

@@ -157,7 +157,24 @@ across both (61.1%, median 460.5; doubt bar 322). Pooled over both seeds,
 without a restart ([report](results/2026-12-24-neon-single-command-restart-second-seed.md)).
 No third seed follows; the user accepted the 1.2M internal restart as meeting
 `NEON-PLAN.md`'s live-encoder goal on Breakout and directed continuing
-`NEON-PLAN` on the remaining Atari games (Freeway and Qbert).
+`NEON-PLAN` on the remaining Atari games (Freeway and Qbert). On December 26,
+unassisted `NEON-PLAN` Freeway (`12m/64x64/R32`, 500k actions, spatial centered
+CDP + EMA target + temporal-delta VICReg + shadow EMA + `--disagreement-scale
+1.0`, zero action-override aid) passed on two never-used seeds: `FW43` **30.42**
+and `FW47` **31.15** (pooled **30.78**, **96/96 = 100%** ≥ 25 crossings, 0
+truncations; [FW43](results/2026-12-26-neon-freeway.md),
+[FW47](results/2026-12-26-neon-freeway-second-seed.md)). On Qbert
+(`12m/64x64/R16`, `--life-loss-terminal`, spatial centered CDP + EMA target +
+VICReg, zero teacher, zero restart), `QB45` (2.0M) cleared 48/48 first pyramids
+at 9,131 ([report](results/2026-12-26-neon-qbert-QB45.md)); after lowering base
+actor entropy to `3e-5` and deferring the LR cut to 2.8M over 4.0M actions,
+`QB49` passed the 15k sampled-play gate at **21,137 mean** (median 21,700,
+**47/48 = 97.9%** genuine first-pyramid clears averaging **4.88** pyramids/game,
+0 truncations; [report](results/2026-12-26-neon-qbert-QB49.md)), while the
+second seed `QB51` scored **65,436** by discovering the known Atari 2600 Qbert
+Round-1 Coily-lure infinite-point exploit (0/24 first pyramids, 24/24 truncated
+at 25,000 actions; [report](results/2026-12-26-neon-qbert-second-seed.md)). PR31
+CI also turned green across Linux, macOS, and Python bindings.
 
 
 ## Breakout ledger, November 10 to December 11

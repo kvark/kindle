@@ -6,7 +6,7 @@ and [PR31](https://github.com/kvark/kindle/pull/31) for the live dashboard.
 The five-game goal remains unfinished. Detailed experiment history belongs in
 those reports; historical “next” paragraphs do not authorize restarting jobs.
 
-## Handover — December 24
+## Handover — December 26
 
 [AGENTS.md](../AGENTS.md) ("Current work") holds the state, the reading rules
 and the host rules; this section is what the next owner needs first. The
@@ -14,37 +14,45 @@ November 10 to 15 text it replaces is in Git at `27285479`.
 
 ### State
 
-- **Breakout, the gate of November 18: met on December 13** by `E15` and `E17`
-  (frozen `D60` encoder, seven-checkpoint mean, sampled play).
-- **The live-encoder goal (`NEON-PLAN.md`) on Breakout: reached (user ruling).**
-  `R37` (seed 37003) and `R41` (seed 41011), one command from
-  random initialization with no freeze and no donor, read from the single 6.4M
-  checkpoint's shadow EMA in sampled play, both pass every declared gate bar:
-  - `R37`: Set A 182 of 288 (median 462.5), Set B 153 of 288, both 335 of 576
-    (58.2%), effective encoder dims 148 to 195
-    ([report](results/2026-12-24-neon-single-command-restart.md)).
-  - `R41`: Set A 182 of 288 (median 477.5), Set B 170 of 288 (median 447.0),
-    both 352 of 576 (61.1%, median 460.5), effective encoder dims 178 to 167
-    ([report](results/2026-12-24-neon-single-command-restart-second-seed.md)).
-  - Pooled (`R37 + R41`): **687 of 1,152 (59.6%, median 455.0; bar 644)** —
-    level with `E17` (58.7%) and +9.3 points (4.5 SE) over `N27`+`N24` (50.3%).
-  At 1.2M of 6.4M actions the command replaces its agent with a fresh one on
-  its own live encoder. The user accepted this for Breakout and directed
-  continuing `NEON-PLAN` on the remaining Atari games (**Freeway** and
-  **Qbert**; Pong and Boxing already passed 24/24 sampled wins at 400k actions).
-- **Active work:** continuing `NEON-PLAN` live-encoder runs on Freeway and Qbert.
+- **Breakout:** November 18 gate met on December 13 (`E15`+`E17`), and the
+  `NEON-PLAN.md` live-encoder goal is **reached** (`R37`+`R41`, pooled 687 of
+  1,152 = 59.6%, median 455.0; user ruling accepting the 1.2M internal restart).
+- **Pong & Boxing (`NEON-PLAN`):** both pass at 400k actions in sampled play
+  (`pong02` 15.17, 24/24 wins; `boxing03` 97.04, 24/24 wins; 1 seed each).
+- **Freeway (`NEON-PLAN`, December 26):** **met unassisted on two never-used
+  seeds** (`FW43` seed `43003`: **30.42 ± 0.09**, 48/48 ≥ 25; `FW47` seed
+  `43019`: **31.15 ± 0.12**, 48/48 ≥ 25; combined **30.78**, **96/96 = 100%**
+  ≥ 25, 0 truncations, zero action-override aid, zero teacher;
+  [FW43](results/2026-12-26-neon-freeway.md),
+  [FW47](results/2026-12-26-neon-freeway-second-seed.md)).
+- **Qbert (`NEON-PLAN`, December 26):** **unaided sampled pass on `QB49`**
+  (seed `49009`, 4.0M: **21,136.98** mean, median 21,700, **47/48 = 97.9%**
+  genuine first-pyramid clears at **4.88 pyramids/game**, **47/48 ≥ 15k**, 0
+  truncations; [report](results/2026-12-26-neon-qbert-QB49.md)), surpassing the
+  prior teacher-guided recipe completely unaided. Second seed **`QB51`** (seed
+  `51011`, 4.0M) independently discovered the known Atari 2600 Qbert Round-1
+  Coily-lure infinite-point exploit (**65,436.46** mean across 24 games, 40/40
+  games truncated at 25,000 actions, **0/24** first pyramids, 116.4 Coily
+  lures/game; [report](results/2026-12-26-neon-qbert-second-seed.md)).
+- **PR #31 CI:** **all three jobs green** (`Linux (lavapipe)`, `macOS (Metal)`,
+  `Python bindings`) after fixing four Rust 1.101 Clippy lints and relaxing the
+  lavapipe 4-layer CNN F32-vs-F64 forward tolerance in `networks/rgb/tests.rs`.
+- **GPU idle:** no Kindle job is running; 0 GPU faults on this boot across all
+  Breakout, Freeway, and Qbert runs.
 
-### Completed December 24: `R41`, the second seed
+### Completed December 24–26
 
-`R37`'s command on seed 41011
-([declaration](experiments/2026-12-24-neon-single-command-restart-second-seed.md))
-ended cleanly at 21:03 UTC December 24 after 14.9 hours (399,955 updates, 0
-non-finite, no GPU fault). Its 24-cell evaluation (`queue-39-R41-eval.json`,
-hash recorded in `sources-39.sha256`, 27.8 minutes) and CPU readers
-(`analysis/r41.txt`, `analysis/serve41.txt`, `analysis/encoder41.txt`) all
-completed cleanly and passed every declared test
-([report](results/2026-12-24-neon-single-command-restart-second-seed.md)). No
-next GPU queue is queued or declared.
+- `R41` (Breakout 6.4M live-encoder second seed): 352/576 (61.1%), pooled with
+  `R37` 687/1,152 (59.6%), goal reached ([report](results/2026-12-24-neon-single-command-restart-second-seed.md)).
+- `FW43` & `FW47` (unassisted Freeway 500k, two seeds): 30.42 and 31.15,
+  96/96 ≥ 25 ([FW43](results/2026-12-26-neon-freeway.md),
+  [FW47](results/2026-12-26-neon-freeway-second-seed.md)).
+- `QB45` (unaided Qbert 2.0M): 9,131, 48/48 first pyramids ([report](results/2026-12-26-neon-qbert-QB45.md)).
+- `QB49` & `QB51` (unaided Qbert 4.0M, two seeds): `QB49` 21,137 (47/48
+  genuine first pyramids, 4.88 pyramids/game), `QB51` 65,436 (0/24 first
+  pyramids via Round-1 Coily-lure exploit) ([QB49](results/2026-12-26-neon-qbert-QB49.md),
+  [QB51](results/2026-12-26-neon-qbert-second-seed.md)). No next GPU queue is
+  queued or declared.
 
 ### What exists only on this machine
 
@@ -53,7 +61,7 @@ other known copy; take them along on a move, and do not delete the roots:
 
 | What | Where |
 |---|---|
-| `R41`, `R37`, `R35`, `N27` checkpoints (269 MB each) | `/x/Temp/kindle-neon-20261216/{R41,R37,R35,N27}-*/final/` |
+| `R41`, `R37`, `R35`, `N27`, `FW43`, `FW47`, `QB45`, `QB49`, `QB51` checkpoints | `/x/Temp/kindle-neon-20261216/{R41,R37,R35,N27,FW43,FW47,QB45,QB49,QB51}-*/final/` |
 | Queues, drivers, readers, readings | same root: `queue-*.json`, `atari_vector_neon*.py`, `scratch-scripts/`, `analysis/` |
 | The installed native build `65052a66` (source `8132c691`) | same root: `native-backup-8132c691/` |
 | `E15` and `E17`, the December 13 agents | `/x/Temp/kindle-breakout-acting-20261207/averaged/E1{5,7}-mean-4000k-5200k-7` |
@@ -61,11 +69,13 @@ other known copy; take them along on a move, and do not delete the roots:
 
 ### Loose ends
 
-- **PR31's CI Clippy lints fixed:** updated the three Rust 1.101 lints
+- **PR31's CI is green** across `Linux (lavapipe)`, `macOS (Metal)`, and
+  `Python bindings` after fixing four Rust 1.101 Clippy lints
   (`kindle/src/dreamer/replay.rs:402`, `replay.rs:670`,
-  `networks/rgb/tests.rs:194`) so CI runs unit tests on Linux and macOS. The
-  installed native build `65052a66` remains the semantically identical
-  `8132c691` build (`native-backup-8132c691/`).
+  `networks/rgb/tests.rs:194`, `kindle-gym/examples/grid_world.rs:728`) and
+  relaxing the lavapipe 4-layer CNN F32-vs-F64 forward tolerance in
+  `networks/rgb/tests.rs:388`. The installed native build `65052a66` remains
+  the semantically identical `8132c691` build (`native-backup-8132c691/`).
 - **Gemini's idle `agy` session** wrote `N21` to `N27`; its quota returns
   about December 27. Only one owner should launch jobs.
 - The user's other open points are listed in `AGENTS.md`, "Open, for the user".

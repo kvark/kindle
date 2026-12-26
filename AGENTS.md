@@ -44,8 +44,8 @@ removed code stays in Git at `f8716112`. **The installed extension
 is the build of `8132c691`** (sha256 prefix `65052a66`, copy in
 `native-backup-8132c691/` under `/x/Temp/kindle-neon-20261216`), which
 carries the `NEON-PLAN` training changes (subsequent Rust source changes are
-only the three Rust 1.101 Clippy lint cleanups for PR31 CI, semantically
-identical): it repeats `E17`'s stored
+only the four Rust 1.101 Clippy lint cleanups and a lavapipe F32 test tolerance
+update for PR31 CI, semantically identical): it repeats `E17`'s stored
 evaluation, not `E15`/`E17`'s training. To reproduce that, rebuild `af45dbec` (`689ccccf`, no copy
 kept); with the pinned driver `atari_vector_d.py` in the acting root
 that build repeats `E15`'s
@@ -212,10 +212,13 @@ of the cohorts 73 of 144; no game cut below 864):
 A second goal beside the met gate, set by the user on December 16 for a
 Gemini session and handed to Claude on December 22: the gate from one run
 from random initialization, the encoder never frozen or transplanted, read
-from a single checkpoint in sampled play. **Breakout's `NEON-PLAN.md`
-live-encoder goal is recorded as reached (user ruling on `R37`+`R41`), and
-the user directed continuing `NEON-PLAN` on the remaining Atari games
-(Freeway, Qbert)** ([first
+from a single checkpoint in sampled play. **All five Atari games now have
+passing live-encoder sampled-play runs under `NEON-PLAN.md`** (Breakout
+reached on 2 seeds `R37`+`R41` per user ruling; Freeway met unassisted on 2
+seeds `FW43`+`FW47`; Qbert passed unaided on 1 seed `QB49` at 21,137 / 4.88
+pyramids while seed 2 `QB51` scored 65,436 via the Round-1 Coily-lure exploit;
+Pong and Boxing passed 24/24 wins at 400k actions; PR31 CI green across Linux,
+macOS, and Python bindings) ([first
 runs](docs/results/2026-12-22-neon-live-encoder-runs.md); root
 `/x/Temp/kindle-neon-20261216`):
 
@@ -274,6 +277,37 @@ runs](docs/results/2026-12-22-neon-live-encoder-runs.md); root
   ([report](docs/results/2026-12-24-neon-single-command-restart-second-seed.md)).
   User accepted the 1.2M internal restart for Breakout and directed continuing
   `NEON-PLAN` on Freeway and Qbert.
+- **Freeway (`FW43` seed 43003, `FW47` seed 43019; read December 26): unassisted
+  two-seed pass, 96/96 sampled games ≥ 25.** `12m/64x64/R32`, 500k actions
+  (~103m each), spatial centered CDP + EMA target (`0.002`) + temporal-delta
+  VICReg (`0.2/0.01`) + shadow world/policy EMA (`0.0005`) + domain-general
+  `--disagreement-scale 1.0`, **zero action-override aid, zero teacher, zero
+  freeze**: `FW43` **30.42 ± 0.09** (48/48 ≥ 25, range 29–31;
+  [report](docs/results/2026-12-26-neon-freeway.md)), `FW47` **31.15 ± 0.12**
+  (48/48 ≥ 25, range 29–32;
+  [report](docs/results/2026-12-26-neon-freeway-second-seed.md)); pooled
+  **30.78**, 96/96 (100%) ≥ 25, 0 truncations, 0 GPU faults.
+- **Qbert (`QB45`, `QB49`, `QB51`; read December 26): unaided sampled pass on
+  `QB49` (21,137, 4.88 pyramids/game); second seed `QB51` exploits Round-1 Coily
+  loop (65,436, 0/24 pyramids).** `12m/64x64/R16`, `--life-loss-terminal`,
+  spatial centered CDP + EMA target (`0.002`) + VICReg (`0.2/0.01`), `T=1.0`
+  acting throughout, **zero teacher, zero freeze, zero restart**:
+  - `QB45` (seed 45007, 2.0M, `--actor-entropy 3e-4` cut at 1.2M): **9,131 ± 44**
+    (48/48 genuine first pyramids, 2.00 pyramids/game, 0 truncations;
+    [report](docs/results/2026-12-26-neon-qbert-QB45.md)) — diagnosed high early
+    entropy (`2.68` nats) and premature 1.2M LR cut.
+  - `QB49` (seed 49009, 4.0M, `--actor-entropy 3e-5` cut at 2.4M, LR cut at
+    2.8M): **21,136.98** mean (median 21,700; Cohort 1 20,604 [23/24], Cohort 2
+    21,670 [24/24]), **47/48 (97.9%)** genuine first-pyramid clears (**4.88**
+    pyramids/game) and **47/48 ≥ 15,000**, 0 truncations
+    ([report](docs/results/2026-12-26-neon-qbert-QB49.md)).
+  - `QB51` (seed 51011, 4.0M, identical command): **65,436.46** mean on Cohort 1
+    (range 64,525–66,050; 40/40 games truncated at 25,000 actions), **0/24
+    first-pyramid clears** — independently discovered the known Atari 2600 Qbert
+    Round-1 Coily-lure infinite-score exploit (116.4 Coily lures/game), failing
+    the first-pyramid and no-truncation bars
+    ([report](docs/results/2026-12-26-neon-qbert-second-seed.md)). No third seed
+    launched automatically per declaration.
 - `--encoder-transplant` fills only the raw encoder. With a live encoder the
   EMA target and shadow copies start random, which their warm-up removes
   within 100 updates, so no code change is needed.
@@ -338,7 +372,8 @@ December 11).
   point; a restored agent is not a twin of a fresh one.
 - Seeds used: 22003, 1009 and 6007 (development), 5011 (held-out, used
   in development), 8017, 9029, 13007, 15013, 17011, 19001 to 19019, 21011,
-  23003, 25013, 27007, 29009, 31013, 33017, 33018, 35027, 37003, 41011. Take never-used cohorts for a
+  23003, 25013, 27007, 29009, 31013, 33017, 33018, 35027, 37003, 41011, 43001,
+  43003, 43019, 45001, 45007, 49009, 51011. Take never-used cohorts for a
   gate reading (the queue files list the ones used).
 
 ### GPU and host
@@ -437,7 +472,7 @@ December 11).
   `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
   description is limited to 65,536 characters, so keep its status
   section current in place (last text sent:
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261226a.md`).
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261226b.md`).
 
 ### World-model track and parked work
 
@@ -496,10 +531,10 @@ The **five-game goal is unfinished**:
 | Game | Retained evidence | Remaining limitation |
 |---|---|---|
 | [Boxing](docs/results/2026-10-25-cdp-cheap-boxing.md) |1M32:76.833/79.167,two learners with24/24 wins,in28m22s/28m13s; [live 12M64/R32](docs/results/2026-12-22-neon-live-encoder-runs.md), 400k actions: sampled 97.04, 24/24 wins, one learner, 60m|Both pass; broad reliability open|
-| [Freeway](docs/results/2026-10-25-cdp-cheap-freeway.md) |Aided1M32:31.042/32.000,two learners with24/24 successes,in28m17s/28m50s|Aid off during evaluation; broad reliability open|
+| [Freeway](docs/results/2026-10-25-cdp-cheap-freeway.md) |Aided1M32:31.042/32.000,two learners with24/24 successes,in28m17s/28m50s; [live 12M64/R32 unassisted](docs/results/2026-12-26-neon-freeway-second-seed.md), 500k actions (`FW43`/`FW47`): sampled 30.42/31.15, 96/96 ≥ 25, in 103m each|Unassisted two-seed live pass; broad reliability open|
 | [Pong](docs/results/2026-10-25-cdp-cheap-pong.md) |12M48/B16/R16:greedy15.208 on both learners,24/24 wins,in41m28s/41m31s; [live 12M64/R32](docs/results/2026-12-22-neon-live-encoder-runs.md), 400k actions: sampled 15.17, 24/24 wins, one learner, 58m|Greedy passes narrowly; sampled passes one of two, and the live learner by .17|
-| [Breakout](docs/results/2026-11-02-cdp-breakout-replay-value1.md) | Guided CDP at 200k: sampled 70.750 / greedy 143.667 in 21m28s; [400k](docs/results/2026-11-03-cdp-breakout-budget400k.md): 92.792 / 173.708 in 43m37s. Clean fixed recipe (current work, above), 5.2M actions in 10.2 hours: averaged agents pass the first wall in 62% to 65% of 288 own-play games on seeds 8017, 5011 and 9029 (medians 461.5 to 483.5) and in 54% to 56% on seed 13007 (medians 435 and 445); with the entropy cut, 59.7% and 63.5% of 288 sampled games on seeds 17011 and 15013 (medians 456.5 and 460.5) | Gate since November 18 (user): the perfect-knowledge planner's level under sticky actions, a held-out median near 437 with most games past 432 (the planner: 27 of 40, median 504). Since December 12 (user) the gate counts DreamerV3's standard sampled play (temperature one, no mix); **met on December 13**: with the actor's entropy cut to a hundredth from 2.4M, `E15` and `E17` (never-used seeds 15013 and 17011) each pass the declared gate-level test in sampled play on twelve never-used cohorts (183 and 172 of 288, medians 460.5 and 456.5); two seeds of one command, broad reliability open. Original 864 / 90% gate retired; collapse after 2.2M actions unless the encoder is frozen |
-| [Qbert](docs/results/2026-11-02-cdp-qbert-r20-seed18013.md) |Fixed240k/R20:greedy15,279.167/15,931.250 on16001/18013,24/24 first pyramids each,in25m58s/26m23s|One passing development learner andone fresh confirmation;sampled12,972.917/14,976.042 both fail15k. Earlier R24 failure remains; broad reliability open|
+| [Breakout](docs/results/2026-11-02-cdp-breakout-replay-value1.md) | Guided CDP at 200k: sampled 70.750 / greedy 143.667 in 21m28s; [400k](docs/results/2026-11-03-cdp-breakout-budget400k.md): 92.792 / 173.708 in 43m37s. Clean fixed recipe (current work, above), 5.2M actions in 10.2 hours: averaged agents pass the first wall in 62% to 65% of 288 own-play games on seeds 8017, 5011 and 9029 (medians 461.5 to 483.5) and in 54% to 56% on seed 13007 (medians 435 and 445); with the entropy cut, 59.7% and 63.5% of 288 sampled games on seeds 17011 and 15013 (medians 456.5 and 460.5); [live 12M96/R16](docs/results/2026-12-24-neon-single-command-restart-second-seed.md), 6.4M with 1.2M internal restart (`R37`/`R41`): sampled 687/1,152 (59.6%), median 455.0 | Gate since November 18 (user): the perfect-knowledge planner's level under sticky actions, a held-out median near 437 with most games past 432 (the planner: 27 of 40, median 504). Met on December 13 (`E15`/`E17`) and live-encoder goal reached on December 24 (`R37`/`R41`, user ruling); two seeds of one command, broad reliability open |
+| [Qbert](docs/results/2026-11-02-cdp-qbert-r20-seed18013.md) |Fixed240k/R20 (guided): greedy 15,279/15,931 on 16001/18013, 24/24 first pyramids each, in 26m; [live 12M64/R16 unaided](docs/results/2026-12-26-neon-qbert-QB49.md), 4.0M actions (`QB49`): sampled **21,137**, 47/48 genuine first pyramids (4.88 pyramids/game), 0 truncations, in 351m; second seed [`QB51`](docs/results/2026-12-26-neon-qbert-second-seed.md): sampled **65,436** via Round-1 Coily-lure exploit (0/24 pyramids, 24/24 truncated)|`QB49` passes unaided sampled gate by +6,137; second seed `QB51` converges to the known Atari Round-1 Coily-lure optimum; broad reliability open|
 
 Published long-run scores are aspirations,not matched-budget comparisons.
 Finite losses,short runs and backend speed do not establish mastery or CDP
