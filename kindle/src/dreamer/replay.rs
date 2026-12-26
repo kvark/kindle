@@ -399,7 +399,8 @@ impl SequenceReplay {
                         // preprocessing shader centers them.
                         let frame =
                             &mut observations[time - 2][offset..offset + config.observation_dim()];
-                        for (centered, word) in frame.chunks_exact_mut(4).zip(&values) {
+                        for (centered, word) in frame.as_chunks_mut::<4>().0.iter_mut().zip(&values)
+                        {
                             for (centered, byte) in
                                 centered.iter_mut().zip(word.to_bits().to_le_bytes())
                             {
@@ -667,9 +668,9 @@ mod tests {
                     batch.initial_deter[row * config.network().deter],
                     first - 3.0
                 );
-                for time in 0..2 {
+                for (time, obs) in prefix.observations.iter().enumerate().take(2) {
                     assert_eq!(
-                        prefix.observations[time][row * config.observation_dim()],
+                        obs[row * config.observation_dim()],
                         first - 2.0 + time as f32
                     );
                 }

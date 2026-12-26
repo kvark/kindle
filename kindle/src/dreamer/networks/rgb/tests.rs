@@ -191,7 +191,7 @@ fn rgb96_scalar_reference_keeps_all_spatial_tokens() {
     .sqrt();
     let actual = reference_at_side(&vec![0.0; 2 * 3 * 96 * 96], &parameters, 96);
     assert_eq!(actual.len(), 2 * 36 * 16);
-    for token in actual.chunks_exact(16) {
+    for token in actual.as_chunks::<16>().0 {
         for (channel, value) in token.iter().enumerate() {
             let normalized = (channel + 1) as f64 / 16.0 / expected_rms;
             let expected = normalized / (1.0 + (-normalized).exp());

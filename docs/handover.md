@@ -16,8 +16,8 @@ November 10 to 15 text it replaces is in Git at `27285479`.
 
 - **Breakout, the gate of November 18: met on December 13** by `E15` and `E17`
   (frozen `D60` encoder, seven-checkpoint mean, sampled play).
-- **The live-encoder goal (`NEON-PLAN.md`): numbers met on two seeds, goal not
-  recorded.** `R37` (seed 37003) and `R41` (seed 41011), one command from
+- **The live-encoder goal (`NEON-PLAN.md`) on Breakout: reached (user ruling).**
+  `R37` (seed 37003) and `R41` (seed 41011), one command from
   random initialization with no freeze and no donor, read from the single 6.4M
   checkpoint's shadow EMA in sampled play, both pass every declared gate bar:
   - `R37`: Set A 182 of 288 (median 462.5), Set B 153 of 288, both 335 of 576
@@ -29,13 +29,10 @@ November 10 to 15 text it replaces is in Git at `27285479`.
   - Pooled (`R37 + R41`): **687 of 1,152 (59.6%, median 455.0; bar 644)** —
     level with `E17` (58.7%) and +9.3 points (4.5 SE) over `N27`+`N24` (50.3%).
   At 1.2M of 6.4M actions the command replaces its agent with a fresh one on
-  its own live encoder.
-- **Open question to the user:** does that one restart fit "a single run from
-  random initialization, unfrozen, no donor"? If yes, record the goal as
-  reached in `AGENTS.md`, the roadmap and PR31. If no, the gain has to come
-  without the restart; nothing is declared for that yet. No third seed follows.
-- **GPU idle:** no Kindle job is running; no GPU fault on this boot.
-- The five-game goal is unfinished and parked.
+  its own live encoder. The user accepted this for Breakout and directed
+  continuing `NEON-PLAN` on the remaining Atari games (**Freeway** and
+  **Qbert**; Pong and Boxing already passed 24/24 sampled wins at 400k actions).
+- **Active work:** continuing `NEON-PLAN` live-encoder runs on Freeway and Qbert.
 
 ### Completed December 24: `R41`, the second seed
 
@@ -64,13 +61,11 @@ other known copy; take them along on a move, and do not delete the roots:
 
 ### Loose ends
 
-- **PR31's CI is red** on Linux and macOS, on every one of its last 100 runs
-  (back to December 6). On `27285479` the cause is Clippy: the runners use Rust
-  1.100, this host 1.95, and three newer lints fail (`chunks_exact` with a
-  constant size at `kindle/src/dreamer/replay.rs:402` and
-  `networks/rgb/tests.rs:194`, a loop index at `replay.rs:670`). The later CI
-  steps, unit tests included, do not run until these pass. Not fixed here;
-  after a Rust change the installed build no longer matches the source.
+- **PR31's CI Clippy lints fixed:** updated the three Rust 1.101 lints
+  (`kindle/src/dreamer/replay.rs:402`, `replay.rs:670`,
+  `networks/rgb/tests.rs:194`) so CI runs unit tests on Linux and macOS. The
+  installed native build `65052a66` remains the semantically identical
+  `8132c691` build (`native-backup-8132c691/`).
 - **Gemini's idle `agy` session** wrote `N21` to `N27`; its quota returns
   about December 27. Only one owner should launch jobs.
 - The user's other open points are listed in `AGENTS.md`, "Open, for the user".

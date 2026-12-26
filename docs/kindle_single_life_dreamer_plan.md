@@ -155,8 +155,9 @@ across both (61.1%, median 460.5; doubt bar 322). Pooled over both seeds,
 `R37 + R41` pass the first wall in 687 of 1,152 sampled games (59.6%, median
 455.0; bar 644), level with `E17` and +9.3 points (4.5 SE) over the live runs
 without a restart ([report](results/2026-12-24-neon-single-command-restart-second-seed.md)).
-No third seed follows; recording the live-encoder goal as reached waits on the
-user's ruling on the restart.
+No third seed follows; the user accepted the 1.2M internal restart as meeting
+`NEON-PLAN.md`'s live-encoder goal on Breakout and directed continuing
+`NEON-PLAN` on the remaining Atari games (Freeway and Qbert).
 
 
 ## Breakout ledger, November 10 to December 11

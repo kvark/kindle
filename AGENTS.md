@@ -43,7 +43,9 @@ the recipe's path and the options the other games used, and the
 removed code stays in Git at `f8716112`. **The installed extension
 is the build of `8132c691`** (sha256 prefix `65052a66`, copy in
 `native-backup-8132c691/` under `/x/Temp/kindle-neon-20261216`), which
-carries the `NEON-PLAN` training changes: it repeats `E17`'s stored
+carries the `NEON-PLAN` training changes (subsequent Rust source changes are
+only the three Rust 1.101 Clippy lint cleanups for PR31 CI, semantically
+identical): it repeats `E17`'s stored
 evaluation, not `E15`/`E17`'s training. To reproduce that, rebuild `af45dbec` (`689ccccf`, no copy
 kept); with the pinned driver `atari_vector_d.py` in the acting root
 that build repeats `E15`'s
@@ -210,9 +212,10 @@ of the cohorts 73 of 144; no game cut below 864):
 A second goal beside the met gate, set by the user on December 16 for a
 Gemini session and handed to Claude on December 22: the gate from one run
 from random initialization, the encoder never frozen or transplanted, read
-from a single checkpoint in sampled play. **`R37` and `R41` both meet its
-numbers (December 24); not recorded as reached until the user rules on the
-restart** ([first
+from a single checkpoint in sampled play. **Breakout's `NEON-PLAN.md`
+live-encoder goal is recorded as reached (user ruling on `R37`+`R41`), and
+the user directed continuing `NEON-PLAN` on the remaining Atari games
+(Freeway, Qbert)** ([first
 runs](docs/results/2026-12-22-neon-live-encoder-runs.md); root
 `/x/Temp/kindle-neon-20261216`):
 
@@ -261,15 +264,16 @@ runs](docs/results/2026-12-22-neon-live-encoder-runs.md); root
   recorded as the goal reached:** whether a run that replaces its agent once
   fits `NEON-PLAN.md`'s gate is an open question to the user.
 - **`R41`, the second seed of the same command (seed 41011; read December 24):
-  passes every declared test.** Set A 182 of 288 (median 477.5, halves 88 and
-  94, 0 cut, 0 of 1,933 serve waits); Set B 170 of 288 (median 447.0, halves 85
-  and 85, 0 cut, 0 of 1,948 serve waits); both 352 of 576 (61.1%, median 460.5;
-  doubt bar 322); effective encoder dimensions 178 to 167 (1.2M to 6.4M).
-  **Pooled `R37 + R41`: 687 of 1,152 (59.6%, median 455.0; bar 644)** — level
-  with `E17` (+1.0 points, SE 2.5) and +9.3 points (4.5 SE) over `N27`+`N24`
+  passes every declared test; Breakout live-encoder goal reached.** Set A 182 of
+  288 (median 477.5, halves 88 and 94, 0 cut, 0 of 1,933 serve waits); Set B 170
+  of 288 (median 447.0, halves 85 and 85, 0 cut, 0 of 1,948 serve waits); both
+  352 of 576 (61.1%, median 460.5; doubt bar 322); effective encoder dimensions
+  178 to 167 (1.2M to 6.4M). **Pooled `R37 + R41`: 687 of 1,152 (59.6%, median
+  455.0; bar 644)** — level with `E17` (+1.0 points, SE 2.5) and +9.3 points
+  (4.5 SE) over `N27`+`N24`
   ([report](docs/results/2026-12-24-neon-single-command-restart-second-seed.md)).
-  No third seed follows; awaits the user's ruling on whether one restart fits
-  the goal.
+  User accepted the 1.2M internal restart for Breakout and directed continuing
+  `NEON-PLAN` on Freeway and Qbert.
 - `--encoder-transplant` fills only the raw encoder. With a live encoder the
   EMA target and shadow copies start random, which their warm-up removes
   within 100 updates, so no code change is needed.
@@ -433,7 +437,7 @@ December 11).
   `gh api -X PATCH repos/kvark/kindle/pulls/31 -F body=@FILE`. The
   description is limited to 65,536 characters, so keep its status
   section current in place (last text sent:
-  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261224d.md`).
+  `/x/Temp/kindle-breakout-budget-20261116/scratchpad-backup-20261116/pr31-body-20261226a.md`).
 
 ### World-model track and parked work
 

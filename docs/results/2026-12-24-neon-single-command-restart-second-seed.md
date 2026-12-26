@@ -58,13 +58,12 @@ actions late in the wall.
 ## Status
 
 **The gate's numbers are met on a second never-used seed, and the command holds
-the gate's level across 1,152 games. The live-encoder goal is still not recorded
-as reached:** whether a run that replaces its agent once at 1.2M actions fits
-`NEON-PLAN.md`'s "single run from random initialization, unfrozen, no donor"
-remains the user's call.
+the gate's level across 1,152 games. Recorded as reached for Breakout** (user
+ruling accepting the 1.2M internal restart on the run's own live encoder).
 
 ## Limits and next
 
 Two seeds of one command (`R37` and `R41`), matching the two-seed standard of
-`E15` and `E17`. As declared, **no third seed follows from any reading.** Next
-step waits on the user's ruling on the restart.
+`E15` and `E17`. As declared, **no third seed follows from any reading.** Per
+the user's direction, `NEON-PLAN` now continues on the remaining Atari games
+(Freeway and Qbert).
