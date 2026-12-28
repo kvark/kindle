@@ -4,7 +4,7 @@
 
 Spend tens to hundreds of live play hours in a modern PC game (e.g., 3D action RPGs like *Cyberpunk 2077*, CRPGs like *Baldur's Gate 3*, real-time/turn-based strategies, native Vulkan games like *vkQuake2*) and learn to play it competently from pixels with **minimal assistance** (small harness tweaks, sparse explicit rewards, and optional light human guidance).
 
-Atari (`NEON-PLAN.md`, merged in PR #31) proved that a native Meganeura + Blade Dreamer agent can learn live with an unfrozen encoder (spatial centered CDP + EMA target + temporal-delta VICReg + online shadow EMA + latent disagreement exploration). Moving from Atari to modern PC games exposes **five structural gaps** that this plan attacks in order, keeping every piece minimal, general, and testable.
+Atari (`NEON-PLAN.md`, merged in PR #31) proved that a native Meganeura + Blade Dreamer agent can learn live with an unfrozen encoder (spatial centered CDP + EMA target + temporal-delta VICReg + online shadow EMA + latent disagreement exploration). Moving from Atari to modern PC games exposes **six structural gaps** — the largest being **decisions per hour of real-time play**.
 
 ---
 
@@ -12,77 +12,126 @@ Atari (`NEON-PLAN.md`, merged in PR #31) proved that a native Meganeura + Blade 
 
 | Dimension | Current Atari baseline (`main`) | Required for modern PC games |
 |---|---|---|
-| **Continual plasticity** | Breakout used a hard-coded 1.2M agent restart (`--restart-actions 1200000`); Breakout & Qbert used fixed-step LR/entropy cuts at 2.4M–2.8M | **Time-invariant continual learning** over 100+ hours of non-stationary zones/mechanics with zero hard-coded restarts or terminal LR cliffs |
-| **Action space** | Single flat `Discrete(18)` categorical head | **Composable hybrid `ActionSpec`**: multi-binary simultaneous keys (WASD/hotkeys/clicks), continuous mouse/stick `(dx, dy)`, and **spatial pointer** `(x, y)` over the encoder grid |
-| **Visual backbone** | 4-layer scratch CNN at `64×64` or `96×96` flattened into a flat MLP | **Higher-res (`224×224`+) spatial token encoder** (ViT / ConvNeXt stem) with pretrained general vision priors adapted **live** via spatial CDP + VICReg + spatial attention pooling (readable HUDs, text, minimaps, distant 3D targets) |
-| **Memory & sparse credit** | GRU-only RSSM, `batch_length = 16` (~1s), imagination `H = 15`, GPU→CPU→GPU replay round-trip | **Device-resident replay** enabling `T = 64+`, longer-horizon memory (Transformer/SSM or episodic recall over latent states), curiosity + **light human-demo replay warmstart** |
-| **Live single-life runtime** | 8 synchronous paused Python emulators | **Real-time single-instance (`num_envs = 1`) native Vulkan capture** (`vkquake_gpu.rs` path) with <20 ms acting latency, interleaved/async learning, and checkpointable multi-session replay |
+| **1. Sample efficiency at real-time rates** | At 15 decisions/s (frame skip 4): Pong/Boxing = 7h (400k), Freeway = 9h (500k), Qbert = 74h (4.0M), Breakout = **119h (6.4M)** | A single real-time instance at 15 decisions/s yields only **5.4M decisions in 100 hours**. Must exploit the ~10× GPU compute surplus per action at real-time rates via **higher replay ratio (`R64–R128`)** without plasticity collapse, while budgeting GPU ms/update across vision + memory |
+| **2. Continual plasticity & schedules** | Breakout used a 1.2M non-encoder restart (`--restart-actions 1200000`); Breakout & Qbert used fixed-step LR/entropy cuts at 2.4M–2.8M | **Time-invariant continual learning** over 100+ hours of non-stationary zones/mechanics, working at high replay ratios (`R64+`) without hard-coded restarts or terminal LR cliffs |
+| **3. Live single-life runtime & reward source** | 8 synchronous paused Python emulators; clean ROM score + episode resets | **Real-time single-instance (`num_envs = 1`) native Vulkan capture** (`vkquake_gpu.rs` path), <20 ms acting latency, explicit sparse reward sources (engine/memory telemetry, HUD/vision classifier, or human key), stuck-state recovery, and checkpointable replay |
+| **4. Action space** | Single flat `Discrete(18)` categorical head | **Composable factored-categorical `ActionSpec`**: `MultiBinary` simultaneous keys, symlog-binned `Continuous` mouse/stick `(dx, dy)`, `Discrete` choices, and `SpatialPointer` (`H×W` or factored `H + W`) |
+| **5. Visual backbone & resolution** | 4-layer scratch CNN at `64×64` or `96×96` flattened into a flat MLP | Higher-res (`128×128` → `224×224`) spatial token encoder with **live unfrozen adaptation** (spatial CDP + EMA target + VICReg) + spatial attention pooling, explicitly tested against retired frozen-DINO/LeVJEPA failures |
+| **6. Long-horizon memory & human warmstart** | GRU-only RSSM, `batch_length = 16` (~1s), imagination `H = 15`, GPU→CPU→GPU replay round-trip | **Device-resident replay** enabling `T = 64+`, longer-horizon memory beyond 1s, curiosity + **safe human-demo warmstart** that avoids November's return-scale shock |
+
+### Real-Time Decisions & GPU Throughput Budget
+
+At 15 actions/s (`66.7 ms` per decision on a single live game instance):
+- **Acting budget:** ≤ 15 ms per decision (capture + preprocess + live posterior + policy).
+- **Learning budget:** ~50 ms available per action (`~750 ms` per second of wall time) on the RX 7900 XT.
+  - Current 12M `96×96` `B16×T16` update takes ~17 ms (`~58 updates/s`), enough to sustain **replay ratio `R64–R128`** at 15 actions/s (`3.75–7.5 updates/s`) with headroom.
+  - Every Phase 3 (higher-res vision) and Phase 4 (`T=64` / longer memory) addition must report its `ms/update` and resulting sustainable replay ratio at 15 actions/s; no architectural upgrade may starve replay ratio below the target game's real-time budget.
+
+| Target | Decision rate | Target live-play budget | Decisions budget |
+|---|---|---|---|
+| Atari Breakout (`R64+` stress test) | 15/s (equiv.) | ≤ 30–40 h equiv. | 1.6M–2.2M (stretch) / 6.4M (parity) |
+| **Phase 1.5 thin slice: `vkQuake2`** | 10–15/s | ≤ 10–20 h real time | 500k–1.0M |
+| Strategy / CRPG tactical slice | 2–5/s | ≤ 20–40 h real time | 200k–700k |
+| 3D action RPG (*Cyberpunk 2077* slice) | 10–15/s | ≤ 50–100 h real time | 2.0M–5.4M |
 
 ---
 
-## Phase 1 — Continual Plasticity & Zero Fixed-Step Schedules (Current)
+## Execution Order (Pulling the Real-Time Vertical Slice Forward)
 
-**Goal:** Eliminate fixed-step hacks (`--restart-actions`, fixed-step LR/entropy drops) using principled, time-invariant mechanisms that preserve plasticity indefinitely.
-
-### Why Breakout needed the 1.2M restart
-Continuous live training without a restart already reaches ~51–53% past the first wall on Breakout (and passes Pong, Boxing, Freeway, and Qbert `QB49` with zero restart). The 1.2M restart closed the remaining ~7–8 pp (`~52% → 59.6%`) by wiping **primacy bias** in the non-encoder networks (RSSM, world heads, actor, critic): early updates run plain LaProp with `weight_decay = 0` on rapidly shifting early CNN features, causing weight-norm growth and early low-score lock-in.
-
-### Implementation
-1. **GPU-resident regenerative regularization (`--l2-init-rate` / L2-Init, Kumar et al. NeurIPS 2023):**
-   - Continuously blend non-encoder `world.*` and `behavior.*` parameters toward their deterministic initial snapshot $\theta_0$ (generated from `config.seed` via `initialize_d3`, requiring zero checkpoint format changes and ~48 MiB VRAM for 12M):
-     $$\theta \leftarrow (1 - \alpha)\,\theta + \alpha\,\theta_0$$
-   - Applied on GPU via `Session::blend_parameters_from` right after each world/behavior optimizer step.
-   - Keeps `RmsNorm` scales anchored to `1.0` (unlike naive L2 toward `0.0`), preserves matrix rank/scale, and gives a continuous half-life of $\ln(2)/\alpha$ (e.g. $\alpha = 10^{-5} \Rightarrow$ ~69k updates ≈ 1.1M actions at `R16`) with **zero policy discontinuity**.
-   - Leaves `world.representation.encoder.*` and `world.target_encoder.*` untouched so learned visual features never erode.
-2. **Decoupled weight decay (`--weight-decay`):**
-   - Expose Meganeura's built-in `session.set_weight_decay(wd)` (LaPropW) as a clean baseline control and optional regularizer.
-3. **Diagnostic follow-ups if needed:**
-   - Two-timescale downstream warmup (ramping behavior/dynamics LR while early vision forms).
-   - Adaptive entropy / KL-to-EMA-policy regularization to replace fixed-step entropy cuts.
-
-### Phase 1 Gate
-- **Breakout (restart-free):** Single continuous run from random initialization with **zero `--restart-actions`** matching `R37`+`R41` (≥ 161/288 past 432, median ≥ 437 on held-out cohorts, 2 seeds).
-- **Qbert / Freeway sanity:** Confirm continual plasticity does not regress Freeway (unassisted) and improves multi-seed stability on Qbert without fixed-step schedules.
+Instead of building Phases 2–4 blind and discovering runtime/reward/throughput surprises in Phase 5, we **pull a thin vertical slice of Phase 5 (`vkQuake2`, single-instance, low-res, small discrete actions, real time)** right after Phase 1 so the runtime, reward source, stuck-state recovery, and real-time budget are tested early.
 
 ---
 
-## Phase 2 — Composable Hybrid & Spatial Action Spaces (`ActionSpec`)
+## Phase 1 — Continual Plasticity, High Replay Ratio & Schedule Removal (Current)
 
-**Goal:** Generalize `DreamerConfig`, `world.rs`, `behavior.rs`, `replay.rs`, and bindings from `action_count: usize` (`Discrete(N)`) to a composable `ActionSpec`:
-- `Discrete(n)` (Atari, menu/dialogue choices, hotkeys)
-- `MultiBinary(k)` (simultaneous keyboard/mouse buttons: WASD + sprint + jump + crouch + attack)
-- `Continuous { dims, low, high }` (mouse delta `(dx, dy)`, camera/aiming, analog steering — bounded Gaussian or discretized two-hot bins)
-- `SpatialPointer { height, width }` (cross-attending from `deter`/`stoch` over the encoder's `H×W` spatial token grid to click tiles, units, enemies, dialogue options, or UI elements)
+### Empirical Diagnosis (Corrected from Stored Checkpoints)
+Measuring parameter L2 norms in stored Breakout checkpoints (`R37` restarted at 1.2M vs `N27` never restarted, 6.4M actions) shows that the 9.3 pp gap (`59.6%` vs `50.3%` past 432 across 1,152 games) is **not** a global weight-norm gap:
+- Initial weights: world non-encoder `135`, actor `39`, critic `39`.
+- `R37` at 1.2M (pre-restart): `529 / 46 / 88`; at 2.4M (1.2M post-restart): `532 / 46 / 90`; at 6.4M: `729 / 51 / 118`.
+- `N27` at 6.4M (never restarted): `718 / 51 / 128`.
 
-### Phase 2 Gate
-- Backward-compatible Atari (`ActionSpec::discrete(18)`).
-- Passing unit/GPU gradient checks + synthetic benchmark tasks exercising simultaneous multi-binary + continuous aiming + spatial-pointer clicking in one unified Dreamer loop.
+What the 1.2M restart actually provided was a **fresh downstream agent (RSSM, world heads, actor, critic, fresh LaProp moments) starting on an already-mature encoder** before the 2.4M cuts. Consequently, Phase 1 tests **three distinct arms** on Breakout against the exact matched control **`N27`** (`50.7%` on 576 games, differing from `CP01` only in `--l2-init-rate`):
 
----
+1. **Arm A (`CP01`, running): GPU-resident regenerative regularization (`--l2-init-rate 1e-5`)** — tests whether continuously anchoring non-encoder weights toward deterministic $\theta_0$ holds plasticity without a restart.
+2. **Arm B (`CP02`): Downstream warmup on a maturing encoder** — closer analog to the restart: train the CNN + CDP + VICReg at full encoder rate while ramping downstream RSSM/actor/critic learning rate from a low floor over early training (preventing early lock-in to unformed visual features without any hard wipe).
+3. **Arm C (`CP03`, if Arms A & B miss): Periodic soft reset / Shrink-and-Perturb** at a general cadence (testing whether periodic rejuvenation beats one-shot restart and scales to `R64`).
 
-## Phase 3 — High-Resolution Spatial Vision & Live Pretrained Priors
-
-**Goal:** Scale perception from `96×96` scratch CNNs to readable modern-game frames (`224×224`+):
-1. **Spatial token backbone:** Patch stem / ConvNeXt / ViT producing an `H×W×C` token grid (e.g. `14×14` or `16×16`) with **attention pooling** into the RSSM posterior (eliminating flat `2048 -> 2304` MLPs that blow up parameter count with resolution).
-2. **Pretrained vision priors adapted live:** Initialize the encoder from a general self-supervised vision/video backbone (building on `kindle/src/vision/levjepa.rs` or DINOv2/SigLIP weights) and keep it **live** with low encoder LR + spatial centered CDP + EMA target + temporal-delta VICReg so it reads 3D scenes, UI, and text immediately while adapting to game-specific visual cues.
-
-### Phase 3 Gate
-- Match or beat scratch CNN on Breakout/Qbert at equal budget AND demonstrate clear wins on a 3D / UI-rich benchmark where `96×96` scratch CNN fails (e.g. small-HUD / 3D corridor navigation).
-
----
-
-## Phase 4 — Device-Resident Replay, Long-Horizon Memory & Human Warmstart
-
-**Goal:** Stretch credit assignment from ~1 second (`T = 16`, `H = 15`) to minutes of tactical/strategic play while keeping sparse-reward exploration tractable:
-1. **Device-resident replay (`NEON-PLAN.md` §5):** Remove the GPU→CPU→GPU compact byte round-trip and duplicate host RSSM state so `batch_length = 64+` runs cheaply on GPU.
-2. **Longer-horizon memory:** Augment or replace the pure GRU recurrence with a longer-context sequence block (sliding-window causal attention / linear SSM / episodic latent memory over recent minutes) so the world model remembers quest goals, map topology, and turn-based state.
-3. **Human demonstration replay seeding ("minimal assistance"):** Use `observe_recorded` (already in `agent.rs`) + a lightweight capture recorder to seed the replay buffer with 15–30 minutes of human gameplay and warm-start the world model + BC-regularized actor before handing off to autonomous live RL + latent disagreement curiosity.
+### Split Gates, Budget & Stop Rules
+All Breakout arms are evaluated on **24 never-used cohorts (576 games)** in plain sampled play (`T=1.0`, `unimix=0.0`, `--life-loss-reset`), matching `R37`/`R41`:
+- **Gate 1a (Restart-free at R16):** ≥ **322 / 576** (55.9%, doubt bar matching `R37`/`R41`), median ≥ 437, 0 cut below 864, 0 serve waits — confirmed on 2 seeds.
+- **Gate 1b (Schedule-free):** Drop fixed-step LR/entropy cuts (`2.4M`/`2.8M`) using constant low entropy or adaptive entropy / KL-to-EMA-policy while holding Gate 1a.
+- **Gate 1c (High replay ratio `R64+`):** Demonstrate no regression (and faster actions-to-wall sample efficiency) at `R64` on Breakout (`≤ 3.2M` actions) — directly validating the real-time decisions/hour lever.
+- **Qbert note:** `QB51` did not fail from plasticity loss; it discovered the 65k Round-1 Coily-lure score optimum (0 pyramids). Any Qbert gate must explicitly declare **score vs. pyramid clearing** before launch.
+- **Time budget & stop rule:** Max 1 GPU run per arm (~15h at 6.4M, ~7.5h at 3.2M `R64`) + 1 parity smoke (4,096 actions repeating `N27` with flags off). If an arm reads `< 322/576` on 24 cohorts, it fails its gate (no undefined middle zone); diagnose per-layer norms, dormant units, and encoder dims before launching the next arm.
 
 ---
 
-## Phase 5 — Real-Time Single-Life Native Games (Progressive Targets)
+## Phase 1.5 — Thin Real-Time Vertical Slice (`vkQuake2`)
 
-Build on [vkquake_gpu.rs](file:///x/Code/kindle/kindle-gym/examples/vkquake_gpu.rs) and zero-copy Vulkan FD capture to run live single-instance (`num_envs = 1`) games with <20 ms acting latency and asynchronous/interleaved updates, scaling across three representative modern-game genres:
-1. **3D real-time FPS (`vkQuake2`):** Multi-binary WASD/fire + continuous mouse look + 3D spatial vision + sparse progress/kill/health rewards.
-2. **Spatial-pointer strategy / CRPG slice (tactical strategy / *Baldur's Gate 3* combat & navigation):** Spatial pointer `(x, y)` + hotkeys + high-res UI/text vision + long-horizon credit assignment + sparse combat/XP/quest rewards.
-3. **Open-world 3D action RPG (*Cyberpunk 2077*):** Full stack — high-res live-adapted vision, simultaneous keyboard + continuous mouse, long-horizon memory, light human warmstart, sparse mission/combat rewards, and multi-hour continual plasticity.
+**Why now (pulled forward from Phase 5):** Exercises the single-instance real-time runtime, sparse reward source, stuck-state recovery, and real-time decisions/hour budget *before* building heavy vision/memory stacks on top of assumptions.
+
+- **Setup:** Single live `vkQuake2` instance (`num_envs = 1`), Vulkan FD capture ([vkquake_gpu.rs](file:///x/Code/kindle/kindle-gym/examples/vkquake_gpu.rs)), `64×64` or `96×96` live-adapted CNN, small discrete or minimal `ActionSpec` (move/turn/fire), interleaved acting (≤ 15 ms latency at 10–15 Hz) and learning (`R64+`), plus a minimal deterministic reward adapter (engine/memory telemetry: position progress, health/armor/ammo pickups, kills, death penalty) and automatic respawn/stuck-state detection.
+- **Gate:** Over ≤ 10–20 real-time play hours (≤ 1.0M decisions), maintain ≤ 15 ms p95 acting latency, zero GPU faults, non-collapsing encoder, and statistically significant improvement over random/idle baseline on held-out map segments (distance/kills/survival).
+- **Time budget & stop rule:** ≤ 1 week engineering + ≤ 20h GPU play. If capture latency exceeds 25 ms or `R64` collapses on real-time single-stream replay, fix the single-stream runtime/plasticity before moving to Phases 3–4.
+
+---
+
+## Phase 2 — Composable Factored-Categorical Action Spaces (`ActionSpec`)
+
+**Status:** Core Rust implementation (`ActionSpec`, `ActionComponent`, `ActionIndices`, factored `policy_loss`, factored Gumbel-max imagination sampling, replay encoding) implemented on branch `phase2-action-spec` with CPU tests passing (`131/131`).
+
+- **Design:** Start purely with **factored categorical heads** (no Gaussian heads or cross-attention yet):
+  - `Discrete { classes }` (menus, hotkeys, single choice)
+  - `MultiBinary { count }` (`count` independent 2-class heads for simultaneous WASD/buttons)
+  - `Continuous { dims, bins }` (symmetric symlog-spaced bins in `[-1, 1]` for mouse delta `(dx, dy)` / analog axes)
+  - `SpatialPointer` (`height * width` flat grid or factored `height + width` row/col categoricals)
+- **Concrete Gate & Named Benchmarks:**
+  1. Backward-compatible Atari (`ActionSpec::discrete(18)`, bit-for-bit parity).
+  2. **Tiny GPU end-to-end test** (`tiny_hybrid_action_spec_act_learn_and_restore`): finite losses, positive entropy, save/restore parity.
+  3. **Named synthetic benchmark 1 (`MultiKeyAimGrid`):** simultaneous `MultiBinary(4)` WASD movement + `Continuous(2, 15)` aim-to-target; **bar:** ≥ 90% target-hit rate in sampled play within 50k steps (random < 5%).
+  4. **Named synthetic benchmark 2 (`SpatialClickMenu`):** `SpatialPointer(8, 8)` + `Discrete(3)` click-type on rendered target icons; **bar:** ≥ 90% correct cell+click accuracy within 50k steps (random < 1%).
+- **Time budget & stop rule:** ≤ 3 days engineering + < 1h GPU benchmark time. If binned mouse aiming shows quantization jitter on `vkQuake2` / `MultiKeyAimGrid`, refine bin spacing or increase bins before introducing continuous Gaussian heads.
+
+---
+
+## Phase 3 — Higher-Resolution Spatial Vision & Live Pretrained Priors
+
+**Prior negative evidence on this repo:** Frozen DINO, frozen LeVJEPA frontends, and `128×128` / `160×160` inputs were previously tried and retired because frozen features lacked game-specific small-object sensitivity and higher resolution blew up compute/flat-MLP parameters.
+
+**What is different now:**
+1. **Live unfrozen adaptation** (spatial centered CDP + EMA target + temporal-delta VICReg) instead of frozen features.
+2. **Spatial token grid + attention pooling** instead of flat `2048 -> 2304` MLPs.
+3. **Throughput-budgeted scaling:** measure exact `ms/update` and sustainable replay ratio at 15 actions/s before scaling from `96×96` → `128×128` → `224×224`.
+
+- **Cheap first test:** Compare `96×96` scratch CNN vs. live-adapted pretrained spatial backbone on a cheap HUD/small-target benchmark (e.g., `Breakout` 1.2M screen + `vkQuake2` 200k slice) at **matched GPU wall-clock time** (not just matched steps).
+- **Gate:** Beat `96×96` scratch CNN on HUD/small-target or 3D navigation at matched wall-clock time while sustaining ≥ `R32` at 15 actions/s.
+- **Time budget & stop rule:** ≤ 1 week engineering + ≤ 24h GPU ablations. If live-adapted pretrained tokens lose to scratch CNN at equal wall time due to slow backward passes, stay on a compact live ConvNeXt/CNN stem at `128×128`–`160×160` instead of a heavy ViT.
+
+---
+
+## Phase 4 — Device-Resident Replay, Long-Horizon Memory & Safe Human Warmstart
+
+- **4.1 Device-resident replay (`NEON-PLAN.md` §5):** Eliminate the GPU→CPU→GPU compact-byte round-trip and duplicate host RSSM state so `T = 64` fits within the real-time GPU throughput budget.
+- **4.2 Longer-horizon memory:** Evaluate `T = 64` + sliding-window causal attention / linear SSM or episodic latent key-value memory on a **delayed-credit synthetic task** (e.g., color-key door / delayed cue at 60–200 steps) where `T = 16` GRU fails.
+- **4.3 Safe human demonstration warmstart (addressing November's failure):**
+  - *Why November failed:* ingesting high-return human trajectories directly into online RL shocked `PercentileNormalizer` (collapsing early online advantages) and drove policies that stopped pressing FIRE.
+  - *Stated answer to test:* separate **world-model + BC pre-training** (keep `PercentileNormalizer` frozen/reset at online handoff, apply a decaying/KL-bounded behavioral-cloning auxiliary loss only on demo replay batches rather than mixing raw demo returns into online critic targets).
+- **Gate:**
+  - Device replay yields ≥ 1.3× `updates/s` at `T=64` with tensor-parity test passing.
+  - Long-horizon memory solves ≥ 85% of 100-step delayed-cue episodes where `T=16` GRU scores ≤ 55%.
+  - Human warmstart improves 100k-action sample efficiency on Freeway or `vkQuake2` by ≥ 2× over from-scratch live RL with zero FIRE/action collapse.
+- **Time budget & stop rule:** ≤ 2 weeks engineering + ≤ 24h GPU ablations. If warmstart still degrades online exploration, restrict human data strictly to **world-model / representation pretraining** (zero actor BC).
+
+---
+
+## Phase 5 — Full Modern PC Game Targets (Strategy / CRPG & 3D Action RPG)
+
+Building on the validated `vkQuake2` real-time slice (Phase 1.5), `ActionSpec` (Phase 2), live higher-res vision (Phase 3), and long-horizon memory + safe warmstart (Phase 4):
+
+- **Reward sources & single-life hygiene (explicit per target):**
+  - *Open-source / moddable targets (`vkQuake2`, open strategy/tactical games):* lightweight engine/memory telemetry for sparse progress/win/combat rewards + automatic stuck/reset detection.
+  - *Commercial games (*Baldur's Gate 3* combat/exploration slice, *Cyberpunk 2077* driving/combat slice):* explicit sparse reward adapter via **HUD/OCR/template detectors** (HP/XP/quest/kill counters) supplemented by an optional **human reinforcement key** (sparse thumbs-up/down), plus save-state/checkpoint reload triggers on death or stuck-position timeout.
+- **Gates:**
+  1. **Strategy / CRPG slice (spatial pointer + hotkeys):** beat scripted random/nearest-target baseline on held-out encounters within ≤ 30 real-time play hours (≤ 500k decisions), zero GPU faults.
+  2. **3D Action RPG slice (*Cyberpunk 2077* combat or navigation loop):** achieve repeatable objective completion (e.g., clearing a combat encounter or reaching waypoints without dying) within ≤ 50–100 real-time play hours (≤ 5.4M decisions), with ≤ 20 ms p95 acting latency.
+- **Stop rule:** Never scale to a commercial AAA game until the preceding thin-slice gate (`vkQuake2` + synthetic hybrid/spatial + delayed-cue) is met without ad-hoc overrides.
