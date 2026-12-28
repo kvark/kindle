@@ -152,6 +152,10 @@ def main():
                         help="fresh training: online EMA rate in (0, 0.5) for live acting/evaluation actor weights")
     parser.add_argument("--world-ema-rate", type=float,
                         help="fresh training: online EMA rate in (0, 0.5) for live acting/evaluation world weights")
+    parser.add_argument("--l2-init-rate", type=float,
+                        help="fresh training: per-update L2-Init regenerative blend rate in (0, 0.5) toward initial weights on non-encoder world and behavior params")
+    parser.add_argument("--weight-decay", type=float,
+                        help="fresh training: decoupled LaProp weight decay (>= 0)")
     parser.add_argument("--disagreement-scale", type=float, default=0.0,
                         help="CDP exploration: current latent disagreement in imagined and replay returns; zero disables the ensemble")
     parser.add_argument("--replay-capacity", type=int, default=100000)
@@ -384,7 +388,8 @@ def main():
         "--learning-rate-drop-factor", "--actor-entropy-drop-update", "--actor-entropy-drop-factor",
         "--acting-drop-update", "--acting-temperature", "--acting-unimix", "--dynamics-learning-rate",
         "--cdp", "--cdp-centered", "--cdp-spatial", "--cdp-vicreg-variance", "--cdp-vicreg-covariance",
-        "--cdp-target-ema-rate", "--cdp-scale", "--disagreement-scale", "--policy-ema-rate", "--world-ema-rate", "--training-precision",
+        "--cdp-target-ema-rate", "--cdp-scale", "--disagreement-scale", "--policy-ema-rate", "--world-ema-rate",
+        "--l2-init-rate", "--weight-decay", "--training-precision",
         "--replay-compact",
     }
     if args.restore and any(arg.split("=", 1)[0] in training_options for arg in sys.argv[1:]):
@@ -486,6 +491,16 @@ def main():
             parser.error("world-ema-rate must be finite and in (0, 0.5)")
         if args.evaluate:
             parser.error("world-ema-rate requires fresh training")
+    if args.l2_init_rate is not None:
+        if not math.isfinite(args.l2_init_rate) or not 0 < args.l2_init_rate < 0.5:
+            parser.error("l2-init-rate must be finite and in (0, 0.5)")
+        if args.evaluate:
+            parser.error("l2-init-rate requires fresh training")
+    if args.weight_decay is not None:
+        if not math.isfinite(args.weight_decay) or args.weight_decay < 0:
+            parser.error("weight-decay must be finite and non-negative")
+        if args.evaluate:
+            parser.error("weight-decay requires fresh training")
     if not math.isfinite(args.disagreement_scale) or args.disagreement_scale < 0:
         parser.error("disagreement-scale must be finite and non-negative")
     if args.disagreement_scale and not args.cdp:
@@ -583,6 +598,10 @@ def main():
             config["policy_ema_rate"] = args.policy_ema_rate
         if args.world_ema_rate is not None:
             config["world_ema_rate"] = args.world_ema_rate
+        if args.l2_init_rate is not None:
+            config["l2_init_rate"] = args.l2_init_rate
+        if args.weight_decay is not None:
+            config["weight_decay"] = args.weight_decay
         if learned_rgb:
             config["observation_kind"] = f"rgb{args.image_size or 64}"
             if args.replay_compact:

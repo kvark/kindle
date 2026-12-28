@@ -74,8 +74,64 @@ fn build_session_with_policy(
 }
 
 pub(crate) fn initialize_d3(session: &mut Session, graph: &Graph, seed: u64) {
+    let fans = convolution_fans(graph);
+    let shapes = parameter_shapes(graph);
+    let parameters = session
+        .param_names()
+        .into_iter()
+        .map(|name| {
+            let size = session.param_size(name).expect("known parameter size");
+            (name.to_owned(), size)
+        })
+        .collect::<Vec<_>>();
+    for (name, size) in parameters {
+        let values = d3_initial_values(&name, size, &shapes, &fans, seed);
+        session.set_parameter(&name, &values);
+    }
+}
+
+pub(crate) fn is_world_l2_init_param(name: &str) -> bool {
+    name.starts_with("world.")
+        && !name.starts_with("world.representation.encoder.")
+        && !name.starts_with("world.target_encoder.")
+}
+
+/// Build a parameter-only GPU anchor session storing the deterministic D3
+/// initial weights `theta_0` for `names` (zero compute dispatches, activations,
+/// gradients, or optimizer buffers). Used for on-GPU L2-Init / Shrink-and-Perturb
+/// regenerative regularization via `Session::blend_parameters_from`.
+pub(crate) fn build_init_anchor_session(
+    source_graph: &Graph,
+    gpu: &Arc<blade_graphics::Context>,
+    names: &[String],
+    seed: u64,
+) -> Session {
+    let fans = convolution_fans(source_graph);
+    let shapes = parameter_shapes(source_graph);
+    let mut graph = Graph::new();
+    let mut outputs = Vec::with_capacity(names.len());
+    for name in names {
+        let shape = shapes
+            .get(name.as_str())
+            .copied()
+            .unwrap_or_else(|| panic!("parameter {name} missing from source graph"));
+        outputs.push(graph.parameter(name, shape));
+    }
+    graph.set_outputs(outputs);
+    let mut session = build_session(&graph, gpu, Mode::Inference, true);
+    for name in names {
+        let size = session
+            .param_size(name)
+            .unwrap_or_else(|| panic!("anchor parameter {name} missing from session"));
+        let values = d3_initial_values(name, size, &shapes, &fans, seed);
+        session.set_parameter(name, &values);
+    }
+    session
+}
+
+fn convolution_fans(graph: &Graph) -> HashMap<&str, usize> {
     // Conv2d's flat OIHW storage does not encode fan-in in its parameter shape.
-    let convolution_fans = graph
+    graph
         .nodes()
         .iter()
         .filter_map(|node| {
@@ -91,57 +147,58 @@ pub(crate) fn initialize_d3(session: &mut Session, graph: &Graph, seed: u64) {
             }
             None
         })
-        .collect::<HashMap<_, _>>();
-    let shapes = graph
+        .collect()
+}
+
+fn parameter_shapes(graph: &Graph) -> HashMap<&str, &[usize]> {
+    graph
         .nodes()
         .iter()
         .filter_map(|node| match &node.op {
             Op::Parameter { name } => Some((name.as_str(), node.ty.shape.as_slice())),
             _ => None,
         })
-        .collect::<HashMap<_, _>>();
-    let parameters = session
-        .param_names()
-        .into_iter()
-        .map(|name| {
-            let size = session.param_size(name).expect("known parameter size");
-            (name.to_owned(), size)
-        })
-        .collect::<Vec<_>>();
-    for (name, size) in parameters {
-        let shape = shapes
-            .get(name.as_str())
-            .copied()
-            .unwrap_or_else(|| panic!("parameter {name} missing from source graph"));
-        let values = if name.ends_with(".norm.weight") {
-            vec![1.0; size]
-        } else if name.ends_with(".bias") {
-            vec![0.0; size]
-        } else if name == "world.reward.out.weight"
-            || name == "behavior.value.out.weight"
-            || name == "behavior.actor.residual.weight"
-        {
-            // Reward/value predictions and optional policy corrections start at zero.
-            vec![0.0; size]
+        .collect()
+}
+
+fn d3_initial_values(
+    name: &str,
+    size: usize,
+    shapes: &HashMap<&str, &[usize]>,
+    convolution_fans: &HashMap<&str, usize>,
+    seed: u64,
+) -> Vec<f32> {
+    let shape = shapes
+        .get(name)
+        .copied()
+        .unwrap_or_else(|| panic!("parameter {name} missing from source graph"));
+    if name.ends_with(".norm.weight") {
+        vec![1.0; size]
+    } else if name.ends_with(".bias") {
+        vec![0.0; size]
+    } else if name == "world.reward.out.weight"
+        || name == "behavior.value.out.weight"
+        || name == "behavior.actor.residual.weight"
+    {
+        // Reward/value predictions and optional policy corrections start at zero.
+        vec![0.0; size]
+    } else {
+        let output_scale = if name == "behavior.actor.out.weight" {
+            0.01
         } else {
-            let output_scale = if name == "behavior.actor.out.weight" {
-                0.01
-            } else {
-                1.0
-            };
-            let fan_in = convolution_fans
-                .get(name.as_str())
-                .copied()
-                .unwrap_or_else(|| d3_fan_in(shape));
-            // Match reconstruction's spatial-head initialization in the causal
-            // ablation. Only the trunk's smaller deterministic input differs.
-            let initialization_name = match name.strip_prefix("world.future_predictor.") {
-                Some(suffix) => format!("world.decoder.{suffix}"),
-                None => name.clone(),
-            };
-            truncated_normal(&initialization_name, size, fan_in, output_scale, seed)
+            1.0
         };
-        session.set_parameter(&name, &values);
+        let fan_in = convolution_fans
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| d3_fan_in(shape));
+        // Match reconstruction's spatial-head initialization in the causal
+        // ablation. Only the trunk's smaller deterministic input differs.
+        let initialization_name = match name.strip_prefix("world.future_predictor.") {
+            Some(suffix) => format!("world.decoder.{suffix}"),
+            None => name.to_owned(),
+        };
+        truncated_normal(&initialization_name, size, fan_in, output_scale, seed)
     }
 }
 
@@ -306,6 +363,7 @@ pub(crate) fn configure_d3_optimizer(
         config.optimizer_beta2,
         config.optimizer_epsilon,
     );
+    session.set_weight_decay(config.weight_decay);
     session.set_adaptive_grad_clip(config.agc, config.agc_pmin);
 }
 
@@ -425,5 +483,23 @@ mod tests {
         assert_eq!(d3_learning_rate(config.learning_rate, 1_000, 500), 2e-5);
         assert_eq!(d3_learning_rate(config.learning_rate, 1_000, 1_000), 4e-5);
         assert_eq!(d3_learning_rate(config.learning_rate, 1_000, 2_000), 4e-5);
+    }
+
+    #[test]
+    fn world_l2_init_filter_excludes_encoders_and_behavior() {
+        assert!(is_world_l2_init_param("world.dynamics.core.dyngru.weight"));
+        assert!(is_world_l2_init_param(
+            "world.representation.posterior.mlp.0.weight"
+        ));
+        assert!(is_world_l2_init_param("world.future_predictor.0.weight"));
+        assert!(is_world_l2_init_param("world.reward.out.weight"));
+        assert!(is_world_l2_init_param("world.continuation.out.weight"));
+        assert!(is_world_l2_init_param("world.exploration.0.out.weight"));
+        assert!(!is_world_l2_init_param(
+            "world.representation.encoder.conv0.weight"
+        ));
+        assert!(!is_world_l2_init_param("world.target_encoder.conv0.weight"));
+        assert!(!is_world_l2_init_param("behavior.actor.out.weight"));
+        assert!(!is_world_l2_init_param("behavior.value.out.weight"));
     }
 }

@@ -33,8 +33,8 @@ use super::intrinsic::{VisitationBonus, VisitationState};
 use super::readback::Readback;
 use super::replay::{FrameFlags, ReplayFrame, Reward, SequenceBatch, SequenceReplay};
 use super::runtime::{
-    build_session, configure_d3_optimizer, ema_matching, initialize_d3, share_matching,
-    sync_matching, sync_matching_many,
+    build_init_anchor_session, build_session, configure_d3_optimizer, ema_matching, initialize_d3,
+    is_world_l2_init_param, share_matching, sync_matching, sync_matching_many,
 };
 use super::world;
 use super::{BLADE_REV, DREAMERV3_UPSTREAM_REV, MEGANEURA_REV};
@@ -343,6 +343,8 @@ pub struct DreamerCore {
     behavior_slow: Session,
     policy_live: Session,
     behavior_value_live: Option<Session>,
+    world_init_anchor: Option<(Session, Vec<String>)>,
+    behavior_init_anchor: Option<(Session, Vec<String>)>,
     deter: Vec<f32>,
     stoch: Vec<f32>,
     observation: Vec<f32>,
@@ -477,12 +479,30 @@ impl DreamerCore {
         let mut behavior_slow = build_session(&behavior_slow_graph, &gpu, Mode::Inference, false);
         let mut policy_live = build_session(&policy_live_graph, &gpu, Mode::Inference, false);
 
+        let behavior_seed = config.seed ^ 0x5eed_0000_0000_0001;
         initialize_d3(&mut world_train, &world_train_graph, config.seed);
-        initialize_d3(
-            &mut behavior_train,
-            &behavior_train_graph,
-            config.seed ^ 0x5eed_0000_0000_0001,
-        );
+        initialize_d3(&mut behavior_train, &behavior_train_graph, behavior_seed);
+        let world_init_anchor = config.l2_init_rate.map(|_| {
+            let names = world_train
+                .param_names()
+                .into_iter()
+                .filter(|name| is_world_l2_init_param(name))
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let session = build_init_anchor_session(&world_train_graph, &gpu, &names, config.seed);
+            (session, names)
+        });
+        let behavior_init_anchor = config.l2_init_rate.map(|_| {
+            let names = behavior_train
+                .param_names()
+                .into_iter()
+                .filter(|name| name.starts_with("behavior."))
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let session =
+                build_init_anchor_session(&behavior_train_graph, &gpu, &names, behavior_seed);
+            (session, names)
+        });
         if config.cdp_target_ema_rate.is_some() {
             copy_target_encoder(&mut world_train);
         }
@@ -558,6 +578,8 @@ impl DreamerCore {
             behavior_slow,
             policy_live,
             behavior_value_live: None,
+            world_init_anchor,
+            behavior_init_anchor,
         }
     }
 
@@ -1217,6 +1239,7 @@ impl DreamerCore {
             .update_context(&batch, &posterior.deter, &posterior.stoch, &self.config);
         timing.replay_refresh_seconds = stage.elapsed().as_secs_f64();
         let stage = Instant::now();
+        self.apply_world_l2_init();
         self.update_target_encoder();
         self.sync_world_inference();
         self.update_world_ema();
@@ -1225,6 +1248,7 @@ impl DreamerCore {
         let behavior = self.train_behavior(&behavior_batch);
         timing.behavior_train_seconds = stage.elapsed().as_secs_f64();
         let stage = Instant::now();
+        self.apply_behavior_l2_init();
         self.sync_behavior_inference();
         timing.behavior_sync_seconds = stage.elapsed().as_secs_f64();
         self.learner_step += 1;
@@ -1673,6 +1697,28 @@ impl DreamerCore {
             targets.push(decoder);
         }
         sync_matching_many(&self.world_train, &mut targets, "world.");
+    }
+
+    fn apply_world_l2_init(&mut self) {
+        if let (Some(rate), Some((anchor, names))) =
+            (self.config.l2_init_rate, &mut self.world_init_anchor)
+        {
+            let name_refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+            self.world_train
+                .blend_parameters_from(anchor, &name_refs, rate)
+                .expect("matching world init anchor parameters");
+        }
+    }
+
+    fn apply_behavior_l2_init(&mut self) {
+        if let (Some(rate), Some((anchor, names))) =
+            (self.config.l2_init_rate, &mut self.behavior_init_anchor)
+        {
+            let name_refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+            self.behavior_train
+                .blend_parameters_from(anchor, &name_refs, rate)
+                .expect("matching behavior init anchor parameters");
+        }
     }
 
     fn update_target_encoder(&mut self) {
@@ -3919,6 +3965,139 @@ mod tests {
 
     fn config_value_bins(agent: &DreamerCore) -> usize {
         agent.config.value_bins
+    }
+
+    #[test]
+    #[ignore = "requires GPU; verifies selective non-encoder L2-Init blending and restore parity"]
+    fn tiny_l2_init_blends_non_encoder_weights_and_survives_restore() {
+        let mut config = DreamerConfig::tiny(3);
+        config.observation_kind = super::super::config::ObservationKind::rgb(32);
+        config.loss_scales.reconstruction = 0.0;
+        config.loss_scales.future_prediction = 1.0;
+        config.cdp_centered = true;
+        config.cdp_target_ema_rate = Some(0.01);
+        config.l2_init_rate = Some(0.25);
+        config.seed = 4242;
+        let gpu = Arc::new(crate::init_gpu_context().unwrap());
+        let mut core = DreamerCore::with_gpu(config, Arc::clone(&gpu));
+
+        let encoder_name = "world.representation.encoder.cnn0.weight";
+        let dynamics_name = "world.dynamics.core.dynhid0.weight";
+        let norm_name = "world.dynamics.core.dynhid0.norm.weight";
+        let actor_name = core
+            .behavior_train
+            .param_names()
+            .into_iter()
+            .find(|name| name.starts_with("behavior.actor.") && name.ends_with(".weight"))
+            .expect("actor weight parameter")
+            .to_owned();
+
+        let read = |session: &Session, name: &str| -> Vec<f32> {
+            session.read_params(&[name]).pop().unwrap()
+        };
+        let init_encoder = read(&core.world_train, encoder_name);
+        let init_dynamics = read(&core.world_train, dynamics_name);
+        let init_norm = read(&core.world_train, norm_name);
+        let init_actor = read(&core.behavior_train, &actor_name);
+        assert!(init_norm.iter().all(|&v| (v - 1.0).abs() < 1e-6));
+
+        let shifted = |values: &[f32], delta: f32| -> Vec<f32> {
+            values.iter().map(|&v| v + delta).collect()
+        };
+        let pert_encoder = shifted(&init_encoder, 2.0);
+        let pert_dynamics = shifted(&init_dynamics, 2.0);
+        let pert_norm = shifted(&init_norm, 2.0);
+        let pert_actor = shifted(&init_actor, -1.5);
+        core.world_train.set_parameter(encoder_name, &pert_encoder);
+        core.world_train
+            .set_parameter(dynamics_name, &pert_dynamics);
+        core.world_train.set_parameter(norm_name, &pert_norm);
+        core.behavior_train.set_parameter(&actor_name, &pert_actor);
+
+        core.apply_world_l2_init();
+        core.apply_behavior_l2_init();
+
+        // Encoder must be untouched; non-encoder world and behavior blend toward theta_0.
+        assert_eq!(read(&core.world_train, encoder_name), pert_encoder);
+        let blended_dynamics = read(&core.world_train, dynamics_name);
+        let blended_norm = read(&core.world_train, norm_name);
+        let blended_actor = read(&core.behavior_train, &actor_name);
+        for (actual, (&p, &t0)) in blended_dynamics
+            .iter()
+            .zip(pert_dynamics.iter().zip(&init_dynamics))
+        {
+            assert!((actual - (0.75 * p + 0.25 * t0)).abs() < 1e-5);
+        }
+        // RmsNorm scale pulls toward 1.0 (its init), not 0.0: 0.75 * 3.0 + 0.25 * 1.0 = 2.5.
+        for &actual in &blended_norm {
+            assert!((actual - 2.5).abs() < 1e-5, "norm={actual}");
+        }
+        for (actual, (&p, &t0)) in blended_actor.iter().zip(pert_actor.iter().zip(&init_actor)) {
+            assert!((actual - (0.75 * p + 0.25 * t0)).abs() < 1e-5);
+        }
+
+        // Save and restore: deterministic anchor theta_0 must match without extra checkpoint files.
+        let dir = std::env::temp_dir().join(format!(
+            "kindle-l2-init-restore-{}-{}",
+            std::process::id(),
+            4242
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        core.save_checkpoint(&dir).unwrap();
+        let metadata = read_checkpoint_metadata(&dir).unwrap();
+        let mut restored = DreamerCore::restore_with_gpu(&dir, gpu, metadata).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        restored.apply_world_l2_init();
+        let restored_norm = read(&restored.world_train, norm_name);
+        // Second 0.25 blend from 2.5 toward 1.0 gives 0.75 * 2.5 + 0.25 * 1.0 = 2.125.
+        for &actual in &restored_norm {
+            assert!((actual - 2.125).abs() < 1e-5, "restored_norm={actual}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires GPU; verifies LaProp decoupled weight decay changes parameters"]
+    fn tiny_weight_decay_changes_laprop_step() {
+        let make = |wd: f32, gpu: Arc<blade_graphics::Context>| {
+            let mut config = DreamerConfig::tiny(2);
+            config.learning_rate = 1e-2;
+            config.learning_rate_warmup = 0;
+            config.weight_decay = wd;
+            config.seed = 777;
+            let mut core = DreamerCore::with_gpu(config, gpu);
+            let obs = Observation::from_vec(vec![0.25; Observation::LEN]);
+            for _ in 0..48 {
+                core.begin_episode(obs.clone());
+                let _ = core.act(ActionMode::Sample, None);
+                core.observe(
+                    obs.clone(),
+                    Reward {
+                        extrinsic: 1.0,
+                        intrinsic: 0.0,
+                    },
+                    FrameFlags {
+                        is_last: true,
+                        is_terminal: true,
+                        ..FrameFlags::default()
+                    },
+                );
+            }
+            core.learn().expect("replay learns");
+            core.world_train
+                .read_params(&["world.dynamics.core.dynhid0.weight"])
+                .pop()
+                .unwrap()
+        };
+        let gpu = Arc::new(crate::init_gpu_context().unwrap());
+        let plain = make(0.0, Arc::clone(&gpu));
+        let decayed = make(10.0, gpu);
+        let l2 = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!(
+            l2(&decayed) < l2(&plain) * 0.95,
+            "expected weight decay to shrink norm: decayed={} plain={}",
+            l2(&decayed),
+            l2(&plain)
+        );
     }
 
     #[test]

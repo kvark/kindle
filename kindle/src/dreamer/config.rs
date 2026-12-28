@@ -296,6 +296,11 @@ pub struct DreamerConfig {
     /// weights (`world_observe_live`: encoder, posterior, and RSSM dynamics).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_ema_rate: Option<f32>,
+    /// Optional per-update regenerative regularization (L2-Init / Shrink-and-Perturb)
+    /// blend rate in (0, 0.5) pulling non-encoder world and behavior parameters
+    /// continuously toward their deterministic initial weights (`theta <- (1 - r) * theta + r * theta_0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l2_init_rate: Option<f32>,
     pub return_norm_rate: f32,
     pub learning_rate: f32,
     /// Optional CNN/feature-adapter rate; defaults to the world learning rate.
@@ -348,6 +353,9 @@ pub struct DreamerConfig {
     pub optimizer_beta1: f32,
     pub optimizer_beta2: f32,
     pub optimizer_epsilon: f32,
+    /// Decoupled weight-decay coefficient applied in LaProp (`param -= lr * wd * param`).
+    #[serde(default)]
+    pub weight_decay: f32,
     /// DreamerV3's per-parameter adaptive-gradient clipping ratio.
     pub agc: f32,
     /// Lower bound for the parameter norm used by adaptive clipping.
@@ -412,6 +420,7 @@ impl DreamerConfig {
             slow_value_rate: 0.02,
             policy_ema_rate: None,
             world_ema_rate: None,
+            l2_init_rate: None,
             return_norm_rate: 0.01,
             learning_rate: 4e-5,
             encoder_learning_rate: None,
@@ -429,6 +438,7 @@ impl DreamerConfig {
             optimizer_beta1: 0.9,
             optimizer_beta2: 0.999,
             optimizer_epsilon: 1e-20,
+            weight_decay: 0.0,
             agc: 0.3,
             agc_pmin: 1e-3,
             loss_scales: LossScales::default(),
@@ -815,6 +825,15 @@ impl DreamerConfig {
         {
             return Err("world_ema_rate must be finite and in (0, 0.5)".into());
         }
+        if self
+            .l2_init_rate
+            .is_some_and(|rate| !(rate.is_finite() && rate > 0.0 && rate < 0.5))
+        {
+            return Err("l2_init_rate must be finite and in (0, 0.5)".into());
+        }
+        if !(self.weight_decay.is_finite() && self.weight_decay >= 0.0) {
+            return Err("weight_decay must be finite and non-negative".into());
+        }
         if !(0.0..=1.0).contains(&self.return_norm_rate) {
             return Err("return_norm_rate must be in [0, 1]".into());
         }
@@ -1191,6 +1210,8 @@ mod tests {
         live.cdp_vicreg_covariance_scale = 1.0;
         live.policy_ema_rate = Some(0.002);
         live.world_ema_rate = Some(0.00004);
+        live.l2_init_rate = Some(1e-5);
+        live.weight_decay = 1e-4;
         live.world_backprop_length = live.batch_length;
         assert!(live.check().is_ok());
         assert!(live.uses_cdp_vicreg());
@@ -1199,6 +1220,13 @@ mod tests {
             live,
             serde_json::from_slice::<DreamerConfig>(&json).unwrap()
         );
+        // Legacy configs omitting new continual-plasticity fields deserialize cleanly.
+        let mut legacy: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        legacy.as_object_mut().unwrap().remove("l2_init_rate");
+        legacy.as_object_mut().unwrap().remove("weight_decay");
+        let parsed: DreamerConfig = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.l2_init_rate, None);
+        assert_eq!(parsed.weight_decay, 0.0);
         let mut bad_ema = live.clone();
         bad_ema.policy_ema_rate = Some(0.5);
         assert!(bad_ema.check().is_err());
@@ -1208,6 +1236,18 @@ mod tests {
         bad_ema.world_ema_rate = Some(0.5);
         assert!(bad_ema.check().is_err());
         bad_ema.world_ema_rate = Some(0.0);
+        assert!(bad_ema.check().is_err());
+        bad_ema.world_ema_rate = Some(0.00004);
+        bad_ema.l2_init_rate = Some(0.5);
+        assert!(bad_ema.check().is_err());
+        bad_ema.l2_init_rate = Some(0.0);
+        assert!(bad_ema.check().is_err());
+        bad_ema.l2_init_rate = Some(f32::NAN);
+        assert!(bad_ema.check().is_err());
+        bad_ema.l2_init_rate = Some(1e-5);
+        bad_ema.weight_decay = -1e-4;
+        assert!(bad_ema.check().is_err());
+        bad_ema.weight_decay = f32::INFINITY;
         assert!(bad_ema.check().is_err());
         let mut bad_vicreg = live.clone();
         bad_vicreg.cdp_vicreg_variance_scale = -1.0;

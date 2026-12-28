@@ -8,7 +8,10 @@ available. Only the user merges PRs; commits and pushes are allowed.
 
 ## Start here
 
-- [NEON-PLAN.md](docs/neon_plan.md): live-learning architecture and training plan.
+- [Modern games plan](docs/modern_games_plan.md): five-phase post-Atari
+  architecture and experiment plan (continual plasticity, hybrid/spatial
+  actions, high-res live vision, long-horizon memory, real-time native games).
+- [NEON-PLAN.md](docs/neon_plan.md): Atari live-learning architecture and training plan.
 - [Atari evaluation summary](docs/results/2026-12-26-neon-five-game-summary.md):
   retained live-encoder sampled-play results across Pong, Boxing, Breakout,
   Freeway and Qbert.

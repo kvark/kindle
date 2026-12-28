@@ -113,6 +113,7 @@ def test_live_learning_cdp_and_policy_ema_flags(monkeypatch, tmp_path):
         "--cdp", "--cdp-centered", "--cdp-spatial",
         "--cdp-vicreg-variance", "25", "--cdp-vicreg-covariance", "1",
         "--policy-ema-rate", "0.002", "--world-ema-rate", "0.00004",
+        "--l2-init-rate", "0.00001", "--weight-decay", "0.0001",
         "--image-size", "96",
     ])
     with pytest.raises(RuntimeError, match="config checked before GPU"):
@@ -124,3 +125,22 @@ def test_live_learning_cdp_and_policy_ema_flags(monkeypatch, tmp_path):
     assert cfg["cdp_vicreg_covariance_scale"] == 1.0
     assert cfg["policy_ema_rate"] == 0.002
     assert cfg["world_ema_rate"] == 0.00004
+    assert cfg["l2_init_rate"] == 1e-5
+    assert cfg["weight_decay"] == 1e-4
+
+
+@pytest.mark.parametrize("bad_args", [
+    ["--l2-init-rate", "0"],
+    ["--l2-init-rate", "0.5"],
+    ["--l2-init-rate", "-0.01"],
+    ["--weight-decay", "-0.001"],
+    ["--l2-init-rate", "1e-5", "--evaluate", "--restore", "/nonexistent", "--observation-size", "native"],
+    ["--weight-decay", "1e-4", "--evaluate", "--restore", "/nonexistent", "--observation-size", "native"],
+])
+def test_continual_plasticity_flag_validation(monkeypatch, tmp_path, bad_args):
+    monkeypatch.setattr(sys, "argv", [
+        "atari_vector.py", "--output", str(tmp_path / "bad.jsonl"), *bad_args,
+    ])
+    with pytest.raises(SystemExit) as exc:
+        atari_vector.main()
+    assert exc.value.code == 2
