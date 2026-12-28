@@ -1703,9 +1703,10 @@ impl DreamerCore {
         if let (Some(rate), Some((anchor, names))) =
             (self.config.l2_init_rate, &mut self.world_init_anchor)
         {
+            let effective = rate * self.config.learning_rate_drop(self.learner_step);
             let name_refs = names.iter().map(String::as_str).collect::<Vec<_>>();
             self.world_train
-                .blend_parameters_from(anchor, &name_refs, rate)
+                .blend_parameters_from(anchor, &name_refs, effective)
                 .expect("matching world init anchor parameters");
         }
     }
@@ -1714,9 +1715,10 @@ impl DreamerCore {
         if let (Some(rate), Some((anchor, names))) =
             (self.config.l2_init_rate, &mut self.behavior_init_anchor)
         {
+            let effective = rate * self.config.learning_rate_drop(self.learner_step);
             let name_refs = names.iter().map(String::as_str).collect::<Vec<_>>();
             self.behavior_train
-                .blend_parameters_from(anchor, &name_refs, rate)
+                .blend_parameters_from(anchor, &name_refs, effective)
                 .expect("matching behavior init anchor parameters");
         }
     }
