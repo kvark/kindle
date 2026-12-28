@@ -15,6 +15,7 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 use rand_chacha::ChaCha12Rng;
 use rayon::prelude::*;
 
+use super::action::ActionIndices;
 use super::behavior;
 use super::checkpoint::{self, TensorFingerprints};
 use super::checkpoint::{
@@ -348,7 +349,7 @@ pub struct DreamerCore {
     observation: Vec<f32>,
     encoded_observation: Vec<f32>,
     feature: Vec<f32>,
-    pending_action: Option<usize>,
+    pending_action: Option<ActionIndices>,
     active: bool,
     needs_reset: bool,
     learner_step: u64,
@@ -1050,6 +1051,10 @@ impl DreamerCore {
     }
 
     pub fn act(&mut self, mode: ActionMode, action_mask: Option<&[bool]>) -> usize {
+        assert!(
+            self.config.action_spec().is_single_discrete().is_some(),
+            "use act_multi for multi-component ActionSpec"
+        );
         assert!(self.active, "call begin_episode before act");
         assert!(
             !self.needs_reset,
@@ -1064,7 +1069,36 @@ impl DreamerCore {
             ActionMode::Sample => sample_probabilities(&probabilities, &mut self.rngs.policy),
             ActionMode::Greedy => argmax(&probabilities),
         };
-        self.pending_action = Some(action);
+        self.pending_action = Some(ActionIndices::single(action));
+        action
+    }
+
+    /// Sample or greedily select an action across all heads of [`DreamerConfig::action_spec`].
+    pub fn act_multi(&mut self, mode: ActionMode, action_mask: Option<&[bool]>) -> ActionIndices {
+        assert!(self.active, "call begin_episode before act_multi");
+        assert!(
+            !self.needs_reset,
+            "call begin_episode after an is_last frame"
+        );
+        assert!(
+            self.pending_action.is_none(),
+            "observe the pending action first"
+        );
+        self.policy_live.set_input("feature", &self.feature);
+        self.policy_live.step();
+        self.policy_live.wait();
+        let mut logits = vec![0.0; self.config.action_dim()];
+        self.policy_live.read_output_by_index(0, &mut logits);
+        let spec = self.config.action_spec();
+        let action = spec.sample_logits(
+            &logits,
+            self.config.actor_unimix,
+            1.0,
+            mode,
+            action_mask,
+            &mut self.rngs.policy,
+        );
+        self.pending_action = Some(action.clone());
         action
     }
 
@@ -1125,7 +1159,7 @@ impl DreamerCore {
         if let Some(bonus) = &mut self.visitation {
             reward.intrinsic += bonus.observe(&observation);
         }
-        self.posterior_live(observation.as_slice(), Some(action), false);
+        self.posterior_live(observation.as_slice(), Some(&action), false);
         self.replay.push(
             ReplayFrame {
                 observation,
@@ -1155,6 +1189,22 @@ impl DreamerCore {
         flags: FrameFlags,
     ) -> Reward {
         assert!(
+            self.config.action_spec().is_single_discrete().is_some(),
+            "use observe_recorded_multi for multi-component ActionSpec"
+        );
+        self.observe_recorded_multi(&ActionIndices::single(action), observation, reward, flags)
+    }
+
+    /// Ingest a recorded off-policy multi-head action transition without
+    /// running or sampling the policy (for human demonstration warmstarts).
+    pub fn observe_recorded_multi(
+        &mut self,
+        action: &ActionIndices,
+        observation: Observation,
+        reward: Reward,
+        flags: FrameFlags,
+    ) -> Reward {
+        assert!(
             self.active && !self.needs_reset,
             "begin the recorded episode first"
         );
@@ -1162,8 +1212,13 @@ impl DreamerCore {
             self.pending_action.is_none(),
             "cannot replace a pending policy action"
         );
-        assert!(action < self.config.action_count);
-        self.pending_action = Some(action);
+        assert!(
+            self.config
+                .action_spec()
+                .validate_indices(action.as_u16_slice()),
+            "recorded action indices do not match action_spec"
+        );
+        self.pending_action = Some(action.clone());
         self.observe(observation, reward, flags)
     }
 
@@ -1238,12 +1293,15 @@ impl DreamerCore {
         })
     }
 
-    fn posterior_live(&mut self, observation: &[f32], action: Option<usize>, reset: bool) {
+    fn posterior_live(&mut self, observation: &[f32], action: Option<&ActionIndices>, reset: bool) {
         self.observation.copy_from_slice(observation);
         let size = self.config.network();
-        let mut action_one_hot = vec![0.0; self.config.action_count];
+        let action_dim = self.config.action_dim();
+        let mut action_one_hot = vec![0.0; action_dim];
         if let Some(action) = action {
-            action_one_hot[action] = 1.0;
+            self.config
+                .action_spec()
+                .encode_one_hot(action.as_u16_slice(), &mut action_one_hot);
         }
         let keep = if reset { 0.0 } else { 1.0 };
         self.world_observe_live
@@ -1872,14 +1930,15 @@ impl DreamerCore {
             .chunks_exact(starts)
             .map(<[f32]>::to_vec)
             .collect::<Vec<_>>();
-        let actions = action_samples
-            .chunks_exact(self.config.action_count)
-            .map(|row| {
-                row.iter()
-                    .position(|&v| v == 1.0)
-                    .expect("categorical sample must select one action")
-            })
-            .collect::<Vec<_>>();
+        let action_dim = self.config.action_dim();
+        let expected_heads = self.config.action_spec().head_count();
+        for row in action_samples.chunks_exact(action_dim) {
+            let selected = row.iter().filter(|&&v| v == 1.0).count();
+            assert_eq!(
+                selected, expected_heads,
+                "categorical sample must select one bin per action head"
+            );
+        }
 
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:decode_done");
@@ -1924,7 +1983,7 @@ impl DreamerCore {
         let return_scale = self.return_normalizer.scale();
 
         let imagined_rows = starts * horizon;
-        let mut action_target = vec![0.0; imagined_rows * self.config.action_count];
+        let mut action_target = vec![0.0; imagined_rows * action_dim];
         let mut imagined_weight = vec![0.0; imagined_rows];
         let mut imagined_value_target = vec![0.0; imagined_rows * self.config.value_bins];
         let mut imagined_slow_target = vec![0.0; imagined_rows * self.config.value_bins];
@@ -1936,8 +1995,14 @@ impl DreamerCore {
                 let advantage = (returns[time][start] - values[time][start]) / return_scale;
                 advantage_abs_sum += advantage.abs();
                 weighted_advantage_abs_sum += (weights[time][start] * advantage).abs();
-                action_target[row * self.config.action_count + actions[row]] =
-                    weights[time][start] * advantage;
+                let weighted_advantage = weights[time][start] * advantage;
+                let dst = &mut action_target[row * action_dim..(row + 1) * action_dim];
+                let src = &action_samples[row * action_dim..(row + 1) * action_dim];
+                for (target, &sample) in dst.iter_mut().zip(src) {
+                    if sample == 1.0 {
+                        *target = weighted_advantage;
+                    }
+                }
                 imagined_weight[row] = weights[time][start];
                 self.bins.encode(
                     returns[time][start],
@@ -3919,6 +3984,87 @@ mod tests {
 
     fn config_value_bins(agent: &DreamerCore) -> usize {
         agent.config.value_bins
+    }
+
+    #[test]
+    #[ignore = "requires GPU; exercises multi-head hybrid ActionSpec act, learn, and restore"]
+    fn tiny_hybrid_action_spec_act_learn_and_restore() {
+        use super::super::action::{ActionComponent, ActionSpec, ActionValue};
+
+        let spec = ActionSpec::new(vec![
+            ActionComponent::MultiBinary { count: 2 },
+            ActionComponent::Continuous { dims: 1, bins: 5 },
+            ActionComponent::SpatialPointer {
+                height: 2,
+                width: 2,
+            },
+        ]);
+        let mut config = DreamerConfig::tiny_with_action_spec(spec.clone());
+        config.actor_critic_gradient = true;
+        config.seed = 2026;
+        let gpu = Arc::new(crate::init_gpu_context().unwrap());
+        let mut core = DreamerCore::with_gpu(config.clone(), Arc::clone(&gpu));
+
+        let obs = |v: f32| Observation::from_vec(vec![v; Observation::LEN]);
+        core.begin_episode(obs(0.1));
+        // Exercise recorded demonstration ingestion (human warmstart path).
+        let demo = spec.encode(&[
+            ActionValue::MultiBinary(vec![true, false]),
+            ActionValue::Continuous(vec![0.5]),
+            ActionValue::SpatialPointer {
+                y: 1,
+                x: 0,
+                norm_y: 0.75,
+                norm_x: 0.25,
+            },
+        ]);
+        core.observe_recorded_multi(
+            &demo,
+            obs(0.2),
+            Reward {
+                extrinsic: 1.0,
+                intrinsic: 0.0,
+            },
+            FrameFlags::default(),
+        );
+        // Exercise live multi-head sampling + observe through replay warmup.
+        for step in 0..8 {
+            let sampled = core.act_multi(ActionMode::Sample, None);
+            assert_eq!(sampled.len(), spec.head_count());
+            let decoded = spec.decode(&sampled);
+            assert_eq!(decoded.len(), 3);
+            let is_last = step == 7;
+            core.observe(
+                obs(0.1 * (step + 3) as f32),
+                Reward {
+                    extrinsic: f32::from(step % 2 == 0),
+                    intrinsic: 0.0,
+                },
+                FrameFlags {
+                    is_last,
+                    is_terminal: is_last,
+                    ..FrameFlags::default()
+                },
+            );
+        }
+        let report = core.learn().expect("hybrid ActionSpec replay learns");
+        assert!(report.world.total_loss.is_finite());
+        assert!(report.behavior.total_loss.is_finite());
+        assert!(report.behavior.policy_entropy > 0.0);
+
+        let dir = std::env::temp_dir().join(format!(
+            "kindle-hybrid-action-restore-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        core.save_checkpoint(&dir).unwrap();
+        let metadata = read_checkpoint_metadata(&dir).unwrap();
+        let mut restored = DreamerCore::restore_with_gpu(&dir, gpu, metadata).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(restored.config().action_spec(), spec);
+        restored.begin_episode(obs(0.1));
+        let greedy = restored.act_multi(ActionMode::Greedy, None);
+        assert!(spec.validate_indices(greedy.as_u16_slice()));
     }
 
     #[test]

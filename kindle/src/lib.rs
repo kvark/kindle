@@ -11,9 +11,10 @@ pub mod env;
 pub mod vision;
 
 pub use dreamer::{
-    ActionMode, BehaviorMetrics, DreamerAgent, DreamerConfig, DreamerCore, FeatureVectorAgent,
-    FrameFlags, LearnReport, LearnTiming, LossScales, ModelProvenance, ModelSize, ObservationKind,
-    Reward, VectorDreamerAgent, WorldMetrics,
+    ActionComponent, ActionIndices, ActionMode, ActionSpec, ActionValue, BehaviorMetrics,
+    DreamerAgent, DreamerConfig, DreamerCore, FeatureVectorAgent, FrameFlags, LearnReport,
+    LearnTiming, LossScales, ModelProvenance, ModelSize, ObservationKind, Reward,
+    VectorDreamerAgent, WorldMetrics, symlog_bin_centers,
 };
 pub use env::{Environment, RgbFrame, Transition};
 

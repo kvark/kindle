@@ -3,7 +3,9 @@
 use meganeura::{Graph, graph::NodeId};
 
 use super::config::DreamerConfig;
-use super::networks::{MlpHead, mixed_log_probabilities, scale, sum, weighted_cross_entropy};
+use super::networks::{
+    MlpHead, mixed_log_probabilities, scale, slice_columns, sum, weighted_cross_entropy,
+};
 
 pub const LOSS_TOTAL: usize = 0;
 pub const LOSS_POLICY: usize = 1;
@@ -20,7 +22,7 @@ pub(crate) fn actor_head(graph: &mut Graph, config: &DreamerConfig) -> MlpHead {
         config.feature_dim(),
         config.network().units,
         3,
-        config.action_count,
+        config.action_dim(),
     )
 }
 
@@ -99,24 +101,75 @@ pub(crate) fn policy_loss(
     rows: usize,
     negative_entropy: Option<NodeId>,
 ) -> (NodeId, NodeId, NodeId) {
-    let log_probabilities = mixed_log_probabilities(
-        graph,
-        actor_logits,
-        rows,
-        config.action_count,
-        config.actor_unimix,
-    );
-    let probabilities = graph.exp(log_probabilities);
-    // Keep this reduction explicit. Meganeura's fused cross-entropy stores
-    // per-row partials for terminal losses, whereas this loss is composed with
-    // entropy and value terms and must remain a true scalar metric.
-    let score_loss = action_cross_entropy(graph, log_probabilities, action_target);
-    let p_log_p = graph.mul(probabilities, log_probabilities);
-    let entropy = graph.sum_inner(p_log_p);
-    let entropy = graph.neg(entropy);
+    let spec = config.action_spec();
+    if let Some(classes) = spec.is_single_discrete() {
+        let log_probabilities =
+            mixed_log_probabilities(graph, actor_logits, rows, classes, config.actor_unimix);
+        let probabilities = graph.exp(log_probabilities);
+        // Keep this reduction explicit. Meganeura's fused cross-entropy stores
+        // per-row partials for terminal losses, whereas this loss is composed with
+        // entropy and value terms and must remain a true scalar metric.
+        let score_loss = action_cross_entropy(graph, log_probabilities, action_target);
+        let p_log_p = graph.mul(probabilities, log_probabilities);
+        let entropy = graph.sum_inner(p_log_p);
+        let entropy = graph.neg(entropy);
+        let mean_entropy = graph.mean_all(entropy);
+        let weighted_entropy = graph.mul(entropy, weight);
+        let weighted_entropy = graph.mean_all(weighted_entropy);
+        let entropy_bonus = entropy_bonus(graph, config, weighted_entropy, negative_entropy);
+        let policy = graph.add(score_loss, entropy_bonus);
+        return (policy, mean_entropy, weighted_entropy);
+    }
+
+    let total_dim = spec.vector_dim();
+    let mut row_scores = Vec::with_capacity(spec.components().len());
+    let mut row_entropies = Vec::with_capacity(spec.components().len());
+    let mut col_offset = 0;
+    for (heads, classes) in spec.head_groups() {
+        let width = heads * classes;
+        let group_logits = slice_columns(graph, actor_logits, rows, total_dim, col_offset, width);
+        let group_logits = graph.reshape(group_logits, &[rows * heads, classes]);
+        let log_probs = mixed_log_probabilities(
+            graph,
+            group_logits,
+            rows * heads,
+            classes,
+            config.actor_unimix,
+        );
+        let probs = graph.exp(log_probs);
+
+        let group_target = slice_columns(graph, action_target, rows, total_dim, col_offset, width);
+        let group_target = graph.reshape(group_target, &[rows * heads, classes]);
+        let terms = graph.mul(group_target, log_probs);
+        let head_score = graph.sum_inner(terms);
+        let head_score = graph.reshape(head_score, &[rows, heads]);
+        let group_score = if heads == 1 {
+            head_score
+        } else {
+            graph.sum_inner(head_score)
+        };
+        row_scores.push(group_score);
+
+        let p_log_p = graph.mul(probs, log_probs);
+        let head_entropy_neg = graph.sum_inner(p_log_p);
+        let head_entropy = graph.neg(head_entropy_neg);
+        let head_entropy = graph.reshape(head_entropy, &[rows, heads]);
+        let group_entropy = if heads == 1 {
+            head_entropy
+        } else {
+            graph.sum_inner(head_entropy)
+        };
+        row_entropies.push(group_entropy);
+        col_offset += width;
+    }
+
+    let total_row_score = sum(graph, &row_scores);
+    let mean_score = graph.mean_all(total_row_score);
+    let score_loss = graph.neg(mean_score);
+    let entropy = sum(graph, &row_entropies);
     let mean_entropy = graph.mean_all(entropy);
-    let weighted_entropy = graph.mul(entropy, weight);
-    let weighted_entropy = graph.mean_all(weighted_entropy);
+    let weighted_entropy_rows = graph.mul(entropy, weight);
+    let weighted_entropy = graph.mean_all(weighted_entropy_rows);
     let entropy_bonus = entropy_bonus(graph, config, weighted_entropy, negative_entropy);
     let policy = graph.add(score_loss, entropy_bonus);
     (policy, mean_entropy, weighted_entropy)
@@ -481,5 +534,33 @@ mod tests {
             "sampled categorical inputs without any gradient: \
              {categorical_inputs_without_gradient:?}"
         );
+    }
+
+    #[test]
+    fn hybrid_action_spec_behavior_graph_autodiffs_and_compiles() {
+        use super::super::action::{ActionComponent, ActionSpec};
+
+        let specs = [
+            // FPS / action RPG: simultaneous WASD+jump+fire + symlog mouse (dx, dy)
+            ActionSpec::new(vec![
+                ActionComponent::MultiBinary { count: 6 },
+                ActionComponent::Continuous { dims: 2, bins: 15 },
+            ]),
+            // CRPG / strategy: 8x8 spatial pointer + click type + modifier keys
+            ActionSpec::new(vec![
+                ActionComponent::SpatialPointer {
+                    height: 8,
+                    width: 8,
+                },
+                ActionComponent::Discrete { classes: 4 },
+                ActionComponent::MultiBinary { count: 3 },
+            ]),
+        ];
+        for spec in specs {
+            let config = DreamerConfig::tiny_with_action_spec(spec);
+            let graph = build_training_graph(&config, 6, 4);
+            let (plan, _) = meganeura::compile_training_graph(&graph);
+            assert!(!plan.dispatches.is_empty());
+        }
     }
 }

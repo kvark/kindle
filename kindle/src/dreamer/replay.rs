@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 use rand::Rng;
 
+use super::action::ActionIndices;
 use super::config::DreamerConfig;
 use super::replay_gpu::DeviceReplay;
 use crate::vision::Observation;
@@ -37,7 +38,7 @@ pub struct FrameFlags {
 pub struct ReplayFrame {
     pub observation: Observation,
     /// Action taken from the preceding frame to reach this observation.
-    pub previous_action: Option<usize>,
+    pub previous_action: Option<ActionIndices>,
     /// Reward observed together with this frame, caused by `previous_action`.
     pub reward: Reward,
     pub flags: FrameFlags,
@@ -49,10 +50,12 @@ pub struct ReplayFrame {
 impl ReplayFrame {
     pub fn validate(&self, config: &DreamerConfig) {
         let size = config.network();
+        let spec = config.action_spec();
         assert_eq!(self.observation.as_slice().len(), config.observation_dim());
         assert!(
             self.previous_action
-                .is_none_or(|action| action < config.action_count)
+                .as_ref()
+                .is_none_or(|action| spec.validate_indices(action.as_u16_slice()))
         );
         assert!(self.reward.extrinsic.is_finite() && self.reward.intrinsic.is_finite());
         assert_eq!(self.deter.len(), size.deter);
@@ -77,7 +80,7 @@ pub struct SequenceReplay {
 
 struct StoredFrame {
     values: FrameValues,
-    previous_action: Option<usize>,
+    previous_action: Option<ActionIndices>,
     reward: Reward,
     flags: FrameFlags,
 }
@@ -212,7 +215,7 @@ impl SequenceReplay {
                         slot,
                         refreshed: None,
                     },
-                    previous_action,
+                    previous_action: previous_action.map(ActionIndices::single),
                     reward,
                     flags,
                 },
@@ -370,8 +373,12 @@ impl SequenceReplay {
                         config.replay_observation_words(),
                     )),
                 }
-                if let Some(action) = frame.previous_action {
-                    previous_actions[time][row * config.action_count + action] = 1.0;
+                if let Some(action) = &frame.previous_action {
+                    let dim = config.action_dim();
+                    config.action_spec().encode_one_hot(
+                        action.as_u16_slice(),
+                        &mut previous_actions[time][row * dim..(row + 1) * dim],
+                    );
                 }
                 rewards[time][row] = frame.reward.combined(config);
                 flags[time][row] = frame.flags;
@@ -518,7 +525,8 @@ mod tests {
         };
         ReplayFrame {
             observation,
-            previous_action: (index > 0).then_some(index % config.action_count),
+            previous_action: (index > 0)
+                .then(|| ActionIndices::single(index % config.action_count)),
             reward: Reward {
                 extrinsic: index as f32,
                 intrinsic: 100.0,
@@ -747,7 +755,10 @@ mod tests {
                 }
                 arrivals.push((
                     stream,
-                    arrival.previous_action,
+                    arrival
+                        .previous_action
+                        .as_ref()
+                        .and_then(ActionIndices::as_single),
                     arrival.reward,
                     arrival.flags,
                 ));
@@ -951,6 +962,67 @@ mod tests {
                     assert_eq!(deter[0], 123.0);
                     assert_eq!(stoch[0], 456.0);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn replay_encodes_multi_head_action_indices_across_components() {
+        use super::super::action::{ActionComponent, ActionSpec};
+
+        let spec = ActionSpec::new(vec![
+            ActionComponent::MultiBinary { count: 4 },
+            ActionComponent::Continuous { dims: 2, bins: 7 },
+            ActionComponent::SpatialPointer {
+                height: 4,
+                width: 4,
+            },
+        ]);
+        let config = DreamerConfig::tiny_with_action_spec(spec.clone());
+        let size = config.network();
+        let mut replay = SequenceReplay::new(64);
+        for index in 0..16 {
+            let action = (index > 0).then(|| {
+                ActionIndices::from_slice(&[
+                    index % 2,
+                    (index / 2) % 2,
+                    1,
+                    0,
+                    index % 7,
+                    (index + 3) % 7,
+                    index % 16,
+                ])
+            });
+            replay.push(
+                ReplayFrame {
+                    observation: Observation::from_vec(vec![
+                        index as f32;
+                        config.observation_dim()
+                    ]),
+                    previous_action: action,
+                    reward: Reward {
+                        extrinsic: 0.0,
+                        intrinsic: 0.0,
+                    },
+                    flags: FrameFlags {
+                        is_first: index == 0,
+                        ..FrameFlags::default()
+                    },
+                    deter: vec![0.0; size.deter].into_boxed_slice(),
+                    stoch: vec![0.0; size.stoch * size.classes].into_boxed_slice(),
+                },
+                &config,
+            );
+        }
+        let mut rng = StdRng::seed_from_u64(5);
+        let batch = replay.sample(&config, &mut rng).unwrap();
+        let dim = config.action_dim();
+        assert_eq!(dim, 4 * 2 + 2 * 7 + 16);
+        for time in 0..config.batch_length {
+            for row in 0..config.batch_size {
+                let slice = &batch.previous_actions[time][row * dim..(row + 1) * dim];
+                let ones = slice.iter().filter(|&&v| v == 1.0).count();
+                assert_eq!(ones, spec.head_count());
             }
         }
     }

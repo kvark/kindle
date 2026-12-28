@@ -1,3 +1,4 @@
+use super::action::ActionSpec;
 use crate::vision::{OBSERVATION_CHANNELS, OBSERVATION_GRID};
 
 /// Values retained in replay and re-encoded by the current world model.
@@ -219,6 +220,11 @@ fn is_zero(value: &f32) -> bool {
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct DreamerConfig {
     pub action_count: usize,
+    /// Optional composable factored-categorical action specification (multi-binary
+    /// keys, symlog-binned continuous axes, spatial pointer, discrete heads).
+    /// When `None`, defaults to `ActionSpec::discrete(self.action_count)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_spec: Option<ActionSpec>,
     pub model_size: ModelSize,
     #[serde(default)]
     pub training_precision: TrainingPrecision,
@@ -379,6 +385,7 @@ impl DreamerConfig {
     pub fn new(action_count: usize) -> Self {
         let config = Self {
             action_count,
+            action_spec: None,
             model_size: ModelSize::Size12M,
             training_precision: TrainingPrecision::Auto,
             observation_kind: ObservationKind::Features,
@@ -457,6 +464,37 @@ impl DreamerConfig {
             learning_rate_warmup: 0,
             ..Self::new(action_count)
         }
+    }
+
+    pub fn with_action_spec(spec: ActionSpec) -> Self {
+        spec.check()
+            .unwrap_or_else(|e| panic!("invalid action_spec: {e}"));
+        let mut config = Self::new(spec.vector_dim());
+        config.action_spec = Some(spec);
+        config.validate();
+        config
+    }
+
+    pub fn tiny_with_action_spec(spec: ActionSpec) -> Self {
+        spec.check()
+            .unwrap_or_else(|e| panic!("invalid action_spec: {e}"));
+        let mut config = Self::tiny(spec.vector_dim());
+        config.action_spec = Some(spec);
+        config.validate();
+        config
+    }
+
+    pub fn action_spec(&self) -> ActionSpec {
+        self.action_spec
+            .clone()
+            .unwrap_or_else(|| ActionSpec::discrete(self.action_count))
+    }
+
+    /// Flattened action logit / one-hot vector dimension across all heads.
+    pub fn action_dim(&self) -> usize {
+        self.action_spec
+            .as_ref()
+            .map_or(self.action_count, ActionSpec::vector_dim)
     }
 
     pub fn network(&self) -> NetworkSize {
@@ -667,6 +705,16 @@ impl DreamerConfig {
 
     pub fn check(&self) -> Result<(), String> {
         let size = self.network();
+        if let Some(spec) = &self.action_spec {
+            spec.check()?;
+            if self.action_count != spec.vector_dim() {
+                return Err(format!(
+                    "action_count ({}) must equal action_spec.vector_dim() ({})",
+                    self.action_count,
+                    spec.vector_dim()
+                ));
+            }
+        }
         if let ObservationKind::Rgb { side } = self.observation_kind
             && !matches!(side, 32 | 48 | 64 | 96)
         {
@@ -1372,5 +1420,36 @@ mod tests {
         );
         config.observation_kind = ObservationKind::Features;
         assert!(config.check().unwrap_err().contains("compact replay"));
+    }
+
+    #[test]
+    fn action_spec_serde_roundtrip_and_legacy_compat() {
+        use super::super::action::{ActionComponent, ActionSpec};
+
+        let legacy = DreamerConfig::tiny(18);
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json.get("action_spec").is_none());
+        assert_eq!(legacy.action_spec(), ActionSpec::discrete(18));
+        assert_eq!(legacy.action_dim(), 18);
+
+        let spec = ActionSpec::new(vec![
+            ActionComponent::MultiBinary { count: 4 },
+            ActionComponent::Continuous { dims: 2, bins: 15 },
+            ActionComponent::SpatialPointer {
+                height: 8,
+                width: 8,
+            },
+        ]);
+        let mut hybrid = DreamerConfig::tiny_with_action_spec(spec.clone());
+        assert_eq!(hybrid.action_dim(), 4 * 2 + 2 * 15 + 64);
+        assert_eq!(hybrid.action_count, hybrid.action_dim());
+        assert!(hybrid.check().is_ok());
+        let encoded = serde_json::to_vec(&hybrid).unwrap();
+        let decoded: DreamerConfig = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, hybrid);
+        assert_eq!(decoded.action_spec(), spec);
+
+        hybrid.action_count -= 1;
+        assert!(hybrid.check().unwrap_err().contains("action_count"));
     }
 }
