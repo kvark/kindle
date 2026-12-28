@@ -725,7 +725,7 @@ fn emit_summary(
             "negative_reward_events": metrics.negative_reward_events,
             "completed_episodes": metrics.episodes,
             "mean_completed_return": (metrics.episodes > 0)
-                .then(|| metrics.completed_return_sum / metrics.episodes as f32),
+                .then_some(metrics.completed_return_sum / metrics.episodes as f32),
             "partial_episode_return": metrics.episode_return,
             "partial_episode_length": metrics.episode_length,
             "learner_updates": metrics.learner_updates,

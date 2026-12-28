@@ -1,4 +1,4 @@
-//! Bounded native capture/acting smoke test using mind-games' Dullahan layer.
+//! Bounded native capture/acting smoke test using a Vulkan capture layer.
 //! No reward adapter: this proves transport/acting, not Quake competence.
 
 #[cfg(not(target_os = "linux"))]
@@ -32,7 +32,7 @@ mod native {
         /// Directory containing id1/pak0.pak. Existing configs are not copied.
         #[arg(long)]
         data: PathBuf,
-        /// Dullahan checkout with a release library and GPU_SYNC support.
+        /// Capture layer checkout with a release library and GPU_SYNC v4 support.
         #[arg(long)]
         dullahan: PathBuf,
         #[arg(long)]
