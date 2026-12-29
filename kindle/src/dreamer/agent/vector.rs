@@ -13,7 +13,7 @@ struct LiveStream {
     posterior_rng: StdRng,
     active: bool,
     needs_reset: bool,
-    pending_action: Option<usize>,
+    pending_action: Option<ActionIndices>,
 }
 
 pub(super) struct VectorCore {
@@ -280,10 +280,12 @@ impl VectorCore {
         let config = &self.learner.config;
         let size = config.network();
         let rows = self.streams.len();
-        let mut actions = vec![0.0; rows * config.action_count];
+        let dim = config.action_dim();
+        let spec = config.action_spec();
+        let mut actions = vec![0.0; rows * dim];
         let mut keep_deter = vec![0.0; rows * size.deter];
         let mut keep_stoch = vec![0.0; rows * size.stoch * size.classes];
-        let mut keep_action = vec![0.0; rows * config.action_count];
+        let mut keep_action = vec![0.0; rows * dim];
         let mut active = vec![0; rows];
         let mut draws = vec![0.0; rows * size.stoch];
         for &(id, flags, _) in arrivals {
@@ -292,11 +294,18 @@ impl VectorCore {
                 *draw = self.streams[id].posterior_rng.random();
             }
             if !flags.is_first {
-                actions[id * config.action_count + self.streams[id].pending_action.unwrap()] = 1.0;
+                let pending = self.streams[id]
+                    .pending_action
+                    .as_ref()
+                    .expect("pending action checked by check_arrivals");
+                spec.encode_one_hot(
+                    pending.as_u16_slice(),
+                    &mut actions[id * dim..(id + 1) * dim],
+                );
                 keep_deter[id * size.deter..(id + 1) * size.deter].fill(1.0);
                 keep_stoch[id * size.stoch * size.classes..(id + 1) * size.stoch * size.classes]
                     .fill(1.0);
-                keep_action[id * config.action_count..(id + 1) * config.action_count].fill(1.0);
+                keep_action[id * dim..(id + 1) * dim].fill(1.0);
             }
         }
         self.observe.wait();
@@ -418,7 +427,57 @@ impl VectorCore {
                     "invalid GPU policy action: {proposed}"
                 );
                 let action = overrides.and_then(|a| a[id]).unwrap_or(proposed as usize);
-                self.streams[id].pending_action = Some(action);
+                self.streams[id].pending_action = Some(ActionIndices::single(action));
+                action
+            })
+            .collect()
+    }
+
+    pub(super) fn act_multi(
+        &mut self,
+        mode: ActionMode,
+        mask: Option<&[bool]>,
+    ) -> Vec<ActionIndices> {
+        let dim = self.learner.config.action_dim();
+        let spec = self.learner.config.action_spec();
+        if let Some(mask) = mask {
+            assert_eq!(mask.len(), self.streams.len() * dim);
+        }
+        for stream in &self.streams {
+            assert!(
+                stream.active && !stream.needs_reset,
+                "begin every episode before act_multi"
+            );
+            assert!(
+                stream.pending_action.is_none(),
+                "observe every pending action first"
+            );
+        }
+        self.policy.step();
+        self.policy.wait();
+        let mut logits = vec![0.0; self.streams.len() * dim];
+        self.policy.read_output_by_index(0, &mut logits);
+        let (temperature, unimix) = self
+            .learner
+            .config
+            .acting_sampling_at(self.learner.learner_step);
+        let temperature = self.action_temperature.unwrap_or(temperature);
+        let unimix = self.action_unimix.unwrap_or(unimix);
+        self.streams
+            .iter_mut()
+            .enumerate()
+            .map(|(id, stream)| {
+                let row_logits = &logits[id * dim..(id + 1) * dim];
+                let row_mask = mask.map(|m| &m[id * dim..(id + 1) * dim]);
+                let action = spec.sample_logits(
+                    row_logits,
+                    unimix,
+                    temperature,
+                    mode,
+                    row_mask,
+                    &mut stream.policy_rng,
+                );
+                stream.pending_action = Some(action.clone());
                 action
             })
             .collect()
@@ -478,9 +537,18 @@ impl VectorCore {
         sync_matching(&learner.behavior_train, session, "behavior.value.");
         sync_matching(&learner.world_train, session, "world.exploration.");
         if config.uses_disagreement() {
-            let mut actions = vec![0.0; rows * config.action_count];
+            let dim = config.action_dim();
+            let spec = config.action_spec();
+            let mut actions = vec![0.0; rows * dim];
             for (row, stream) in self.streams.iter().enumerate() {
-                actions[row * config.action_count + stream.pending_action.unwrap()] = 1.0;
+                let pending = stream
+                    .pending_action
+                    .as_ref()
+                    .expect("pending action required for behavior_predictions");
+                spec.encode_one_hot(
+                    pending.as_u16_slice(),
+                    &mut actions[row * dim..(row + 1) * dim],
+                );
             }
             session.set_input("action", &actions);
         }
@@ -621,6 +689,11 @@ impl FeatureVectorAgent {
 
     pub fn act(&mut self, mode: ActionMode) -> Vec<usize> {
         self.core.act(mode)
+    }
+
+    /// Choose multi-head actions across every stream for any composable [`ActionSpec`].
+    pub fn act_multi(&mut self, mode: ActionMode, mask: Option<&[bool]>) -> Vec<ActionIndices> {
+        self.core.act_multi(mode, mask)
     }
 
     pub fn observe(
@@ -914,6 +987,11 @@ impl VectorDreamerAgent {
 
     pub fn act(&mut self, mode: ActionMode) -> Vec<usize> {
         self.core.act(mode)
+    }
+
+    /// Choose multi-head actions across every stream for any composable [`ActionSpec`].
+    pub fn act_multi(&mut self, mode: ActionMode, mask: Option<&[bool]>) -> Vec<ActionIndices> {
+        self.core.act_multi(mode, mask)
     }
 
     /// Choose actions, replacing selected streams with explicitly executed controls.
@@ -1263,7 +1341,7 @@ mod tests {
                     (
                         stream.policy_rng.clone().random::<u64>(),
                         stream.posterior_rng.clone().random::<u64>(),
-                        stream.pending_action,
+                        stream.pending_action.clone(),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1350,7 +1428,7 @@ mod tests {
                         (
                             s.policy_rng.clone().random::<u64>(),
                             s.posterior_rng.clone().random::<u64>(),
-                            s.pending_action,
+                            s.pending_action.clone(),
                         )
                     })
                     .collect::<Vec<_>>()
@@ -1808,7 +1886,10 @@ mod tests {
                 let mask = overrides[id]
                     .map(|forced| (0..3).map(|action| action == forced).collect::<Vec<_>>());
                 assert_eq!(actions[id], core.act(ActionMode::Sample, mask.as_deref()));
-                assert_eq!(vector.streams[id].pending_action, Some(actions[id]));
+                assert_eq!(
+                    vector.streams[id].pending_action,
+                    Some(ActionIndices::single(actions[id]))
+                );
                 let flags = FrameFlags {
                     is_last: time % (3 + id) == 0,
                     is_terminal: id != 1 && time % (3 + id) == 0,

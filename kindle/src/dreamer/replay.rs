@@ -85,7 +85,7 @@ struct StoredFrame {
     flags: FrameFlags,
 }
 
-pub(super) type DeviceReplayArrival = (usize, Option<usize>, Reward, FrameFlags);
+pub(super) type DeviceReplayArrival = (usize, Option<ActionIndices>, Reward, FrameFlags);
 
 struct ReplayContext {
     deter: Box<[f32]>,
@@ -207,17 +207,17 @@ impl SequenceReplay {
             .as_mut()
             .expect("device replay enabled")
             .store(session, &slots);
-        for (&(stream, previous_action, reward, flags), &(_, slot)) in arrivals.iter().zip(&slots) {
+        for ((stream, previous_action, reward, flags), &(_, slot)) in arrivals.iter().zip(&slots) {
             self.push_stored(
-                stream,
+                *stream,
                 StoredFrame {
                     values: FrameValues::Device {
                         slot,
                         refreshed: None,
                     },
-                    previous_action: previous_action.map(ActionIndices::single),
-                    reward,
-                    flags,
+                    previous_action: previous_action.clone(),
+                    reward: *reward,
+                    flags: *flags,
                 },
                 config,
             );
@@ -755,10 +755,7 @@ mod tests {
                 }
                 arrivals.push((
                     stream,
-                    arrival
-                        .previous_action
-                        .as_ref()
-                        .and_then(ActionIndices::as_single),
+                    arrival.previous_action.clone(),
                     arrival.reward,
                     arrival.flags,
                 ));

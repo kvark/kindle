@@ -10,7 +10,8 @@ fn main() {
 mod native {
     use clap::Parser;
     use kindle::{
-        ActionMode, DreamerAgent, DreamerConfig, FrameFlags, Reward, vision::capture::CaptureStream,
+        ActionMode, DreamerAgent, DreamerConfig, FrameFlags, ObservationKind, Reward,
+        vision::capture::CaptureStream,
     };
     use serde_json::json;
     use std::{
@@ -25,8 +26,23 @@ mod native {
 
     #[derive(Parser)]
     pub struct Args {
+        /// Optional frozen perception encoder checkpoint. Omit with `--live-rgb`
+        /// to train a live unfrozen CNN with spatial centered CDP + VICReg.
         #[arg(long)]
-        encoder: PathBuf,
+        encoder: Option<PathBuf>,
+        /// Train a live unfrozen learned-RGB CNN (Phase 1.5 real-time slice)
+        /// instead of using a frozen `--encoder` checkpoint.
+        #[arg(long)]
+        live_rgb: bool,
+        /// Learned-RGB input side (64 or 96) when `--live-rgb` is enabled.
+        #[arg(long, default_value_t = 64)]
+        image_size: usize,
+        /// Replay train ratio (updates per batch_size*batch_length actions).
+        #[arg(long, default_value_t = 32.0)]
+        train_ratio: f32,
+        /// Intrinsic latent disagreement exploration scale (0 disables ensemble).
+        #[arg(long, default_value_t = 0.0)]
+        disagreement_scale: f32,
         #[arg(long)]
         game: PathBuf,
         /// Directory containing id1/pak0.pak. Existing configs are not copied.
@@ -89,14 +105,44 @@ mod native {
             DreamerConfig::new(7)
         };
         config.replay_capacity = 4096;
+        config.train_ratio = args.train_ratio;
         config.loss_scales.reconstruction = 0.0;
-        config.loss_scales.future_prediction = 0.25;
-        if args.tiny_world {
-            config.batch_size = 2;
-            config.batch_length = 8;
-            config.world_backprop_length = 8;
+        if args.live_rgb {
+            config.observation_kind = ObservationKind::rgb(args.image_size);
+            config.replay_compact_rgb = true;
+            config.batch_size = if args.tiny_world { 2 } else { 16 };
+            config.batch_length = if args.tiny_world { 4 } else { 16 };
+            config.world_backprop_length = config.batch_length;
+            config.loss_scales.future_prediction = 500.0;
+            config.cdp_centered = true;
+            config.cdp_spatial = true;
+            config.cdp_target_ema_rate = Some(0.002);
+            config.cdp_vicreg_variance_scale = 0.2;
+            config.cdp_vicreg_covariance_scale = 0.01;
+            config.policy_ema_rate = Some(5e-4);
+            config.world_ema_rate = Some(5e-4);
+            config.actor_critic_gradient = true;
+            if args.disagreement_scale > 0.0 {
+                config.disagreement_bonus = true;
+                config.intrinsic_reward_scale = args.disagreement_scale;
+            }
+        } else {
+            config.loss_scales.future_prediction = 0.25;
+            if args.tiny_world {
+                config.batch_size = 2;
+                config.batch_length = 8;
+                config.world_backprop_length = 8;
+            }
         }
-        let mut agent = DreamerAgent::new(config, &args.encoder)?;
+        let mut agent = if args.live_rgb {
+            DreamerAgent::learned_rgb(config)?
+        } else {
+            let encoder = args
+                .encoder
+                .as_ref()
+                .ok_or("pass --encoder <PATH> or --live-rgb")?;
+            DreamerAgent::new(config, encoder)?
+        };
         let device = agent.core().gpu_device();
         assert!(!device.is_software_emulated);
         if let Ok(expected) = std::env::var("KINDLE_EXPECT_DEVICE_NAME") {
@@ -203,6 +249,7 @@ mod native {
         let started = Instant::now();
         let mut counts = [0u64; 7];
         let mut held: Option<usize> = None;
+        let mut latencies_ms = Vec::with_capacity(args.steps);
         for step in 0..=args.steps {
             let frame = capture.next_frame()?;
             let info = frame.info();
@@ -225,6 +272,7 @@ mod native {
             }
             let action = agent.act(ActionMode::Sample, None);
             let policy_seconds = acting.elapsed().as_secs_f64();
+            latencies_ms.push(policy_seconds * 1_000.0);
             counts[action] += 1;
             if held != Some(action) {
                 let mut words = Vec::new();
@@ -262,7 +310,31 @@ mod native {
         if args.learn {
             agent.save_checkpoint(root.join("final"))?;
         }
-        let summary = json!({"device":device,"steps":args.steps,"actions":counts,"seconds":started.elapsed().as_secs_f64(),"updates":agent.core().learner_step(),"acting_pixel_readbacks":0,"diagnostic_pixel_readbacks":usize::from(args.snapshot_at.is_some_and(|step| step <= args.steps)),"live_feature_readbacks":0,"reward_adapter":false,"competence_claim":false});
+        latencies_ms.sort_by(f64::total_cmp);
+        let pct = |p: f64| -> f64 {
+            if latencies_ms.is_empty() {
+                0.0
+            } else {
+                let idx = ((latencies_ms.len() - 1) as f64 * p).round() as usize;
+                latencies_ms[idx]
+            }
+        };
+        let summary = json!({
+            "device": device,
+            "live_rgb": args.live_rgb,
+            "steps": args.steps,
+            "actions": counts,
+            "seconds": started.elapsed().as_secs_f64(),
+            "policy_p50_ms": pct(0.50),
+            "policy_p95_ms": pct(0.95),
+            "policy_max_ms": pct(1.00),
+            "updates": agent.core().learner_step(),
+            "acting_pixel_readbacks": 0,
+            "diagnostic_pixel_readbacks": usize::from(args.snapshot_at.is_some_and(|step| step <= args.steps)),
+            "live_feature_readbacks": 0,
+            "reward_adapter": false,
+            "competence_claim": false
+        });
         fs::write(
             root.join("result.json"),
             serde_json::to_vec_pretty(&summary)?,

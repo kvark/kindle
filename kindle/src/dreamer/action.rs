@@ -31,25 +31,44 @@ pub enum ActionComponent {
     /// `dims >= 1` continuous axes, each discretized into `bins >= 3`
     /// symmetric symlog-spaced bins in `[-1.0, 1.0]`.
     Continuous { dims: usize, bins: usize },
-    /// Spatial pointer `(y, x)` over a `height x width` grid (`height * width >= 2`).
+    /// Spatial pointer `(y, x)` over a `height x width` grid (`height * width >= 2`),
+    /// parameterized as a single flat `height * width` categorical head.
     SpatialPointer { height: usize, width: usize },
+    /// Factored spatial pointer `(y, x)` over a `height x width` grid (`height >= 2, width >= 2`),
+    /// parameterized as two independent categoricals `(height, width)` (`height + width` logits)
+    /// so large grids stay compact without cross-attention.
+    FactoredPointer { height: usize, width: usize },
 }
 
 impl ActionComponent {
-    /// `(num_heads, classes_per_head)` produced by this component.
-    pub fn head_group(&self) -> (usize, usize) {
+    /// Per-head `(num_heads, classes_per_head)` groups produced by this component.
+    pub fn head_groups(&self) -> Vec<(usize, usize)> {
         match *self {
-            Self::Discrete { classes } => (1, classes),
-            Self::MultiBinary { count } => (count, 2),
-            Self::Continuous { dims, bins } => (dims, bins),
-            Self::SpatialPointer { height, width } => (1, height.saturating_mul(width)),
+            Self::Discrete { classes } => vec![(1, classes)],
+            Self::MultiBinary { count } => vec![(count, 2)],
+            Self::Continuous { dims, bins } => vec![(dims, bins)],
+            Self::SpatialPointer { height, width } => vec![(1, height.saturating_mul(width))],
+            Self::FactoredPointer { height, width } => {
+                if height == width {
+                    vec![(2, height)]
+                } else {
+                    vec![(1, height), (1, width)]
+                }
+            }
         }
+    }
+
+    /// Total number of independent categorical heads in this component.
+    pub fn head_count(&self) -> usize {
+        self.head_groups().iter().map(|&(h, _)| h).sum()
     }
 
     /// Total flattened logit / one-hot vector width of this component.
     pub fn vector_dim(&self) -> usize {
-        let (heads, classes) = self.head_group();
-        heads.saturating_mul(classes)
+        self.head_groups()
+            .iter()
+            .map(|&(h, c)| h.saturating_mul(c))
+            .sum()
     }
 
     pub fn check(&self) -> Result<(), String> {
@@ -77,6 +96,18 @@ impl ActionComponent {
                 if height == 0 || width == 0 || cells < 2 || cells > usize::from(u16::MAX) {
                     return Err(
                         "SpatialPointer action component requires height * width in 2..=65535"
+                            .into(),
+                    );
+                }
+            }
+            Self::FactoredPointer { height, width } => {
+                if height < 2
+                    || width < 2
+                    || height > usize::from(u16::MAX)
+                    || width > usize::from(u16::MAX)
+                {
+                    return Err(
+                        "FactoredPointer action component requires height and width in 2..=65535"
                             .into(),
                     );
                 }
@@ -188,17 +219,20 @@ impl ActionSpec {
         }
     }
 
-    /// Per-component `(num_heads, classes_per_head)` groups.
+    /// Per-head `(num_heads, classes_per_head)` groups across all components.
     pub fn head_groups(&self) -> Vec<(usize, usize)> {
         self.components
             .iter()
-            .map(ActionComponent::head_group)
+            .flat_map(ActionComponent::head_groups)
             .collect()
     }
 
     /// Total number of independent categorical heads.
     pub fn head_count(&self) -> usize {
-        self.components.iter().map(|c| c.head_group().0).sum()
+        self.components
+            .iter()
+            .map(ActionComponent::head_count)
+            .sum()
     }
 
     /// Total flattened logit / one-hot vector width across all heads.
@@ -215,8 +249,7 @@ impl ActionSpec {
             return false;
         }
         let mut head_offset = 0;
-        for component in &self.components {
-            let (heads, classes) = component.head_group();
+        for (heads, classes) in self.head_groups() {
             for &idx in &indices[head_offset..head_offset + heads] {
                 if usize::from(idx) >= classes {
                     return false;
@@ -235,8 +268,7 @@ impl ActionSpec {
         out.fill(0.0);
         let mut head_offset = 0;
         let mut col_offset = 0;
-        for component in &self.components {
-            let (heads, classes) = component.head_group();
+        for (heads, classes) in self.head_groups() {
             for head in 0..heads {
                 let bin = usize::from(indices[head_offset + head]);
                 out[col_offset + head * classes + bin] = 1.0;
@@ -263,8 +295,7 @@ impl ActionSpec {
         }
         let mut selected = Vec::with_capacity(self.head_count());
         let mut col_offset = 0;
-        for component in &self.components {
-            let (heads, classes) = component.head_group();
+        for (heads, classes) in self.head_groups() {
             for head in 0..heads {
                 let start = col_offset + head * classes;
                 let head_logits = &logits[start..start + classes];
@@ -321,6 +352,19 @@ impl ActionSpec {
                     });
                     head_offset += 1;
                 }
+                ActionComponent::FactoredPointer { height, width } => {
+                    let y = usize::from(raw[head_offset]);
+                    let x = usize::from(raw[head_offset + 1]);
+                    let norm_y = (y as f32 + 0.5) / height as f32;
+                    let norm_x = (x as f32 + 0.5) / width as f32;
+                    out.push(ActionValue::SpatialPointer {
+                        y,
+                        x,
+                        norm_y,
+                        norm_x,
+                    });
+                    head_offset += 2;
+                }
             }
         }
         out
@@ -358,6 +402,14 @@ impl ActionSpec {
                     assert!(y < height && x < width);
                     let idx = y * width + x;
                     indices.push(u16::try_from(idx).expect("cell fits in u16"));
+                }
+                (
+                    ActionComponent::FactoredPointer { height, width },
+                    ActionValue::SpatialPointer { y, x, .. },
+                ) => {
+                    assert!(y < height && x < width);
+                    indices.push(u16::try_from(*y).expect("row fits in u16"));
+                    indices.push(u16::try_from(*x).expect("col fits in u16"));
                 }
                 _ => panic!("ActionValue variant does not match ActionComponent"),
             }

@@ -2252,6 +2252,12 @@ pub struct DreamerAgent {
 }
 
 impl DreamerAgent {
+    pub fn learned_rgb(config: DreamerConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self {
+            inner: VectorDreamerAgent::learned_rgb(config, 1)?,
+        })
+    }
+
     pub fn restore_rgb(checkpoint: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
             inner: VectorDreamerAgent::restore_rgb(checkpoint, 1)?,
@@ -2337,6 +2343,11 @@ impl DreamerAgent {
     }
     pub fn act(&mut self, mode: ActionMode, action_mask: Option<&[bool]>) -> usize {
         self.inner.core.act_inner(mode, None, action_mask)[0]
+    }
+
+    /// Select a multi-head action for composable [`ActionSpec`] spaces.
+    pub fn act_multi(&mut self, mode: ActionMode, action_mask: Option<&[bool]>) -> ActionIndices {
+        self.inner.act_multi(mode, action_mask).pop().unwrap()
     }
     pub fn observe(&mut self, transition: &Transition) -> Reward {
         self.inner.observe_refs(&[(0, transition)])[0]
