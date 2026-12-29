@@ -335,8 +335,13 @@ pub(crate) fn configure_d3_optimizer(
     learner_step: u64,
     learning_rate: f32,
 ) {
-    if let Some(rate) = config.encoder_learning_rate {
-        session.set_lr_multiplier("world.representation.encoder.", rate / config.learning_rate);
+    let downstream_scale = config.downstream_warmup_scale(learner_step);
+    if config.encoder_learning_rate.is_some() || config.downstream_warmup_updates > 0 {
+        let encoder_rate = config.encoder_learning_rate.unwrap_or(config.learning_rate);
+        session.set_lr_multiplier(
+            "world.representation.encoder.",
+            (encoder_rate / config.learning_rate) / downstream_scale,
+        );
     }
     if let Some(rate) = config.dynamics_learning_rate {
         for prefix in [
@@ -358,7 +363,8 @@ pub(crate) fn configure_d3_optimizer(
     }
     session.set_laprop(
         d3_learning_rate(learning_rate, config.learning_rate_warmup, learner_step)
-            * config.learning_rate_drop(learner_step),
+            * config.learning_rate_drop(learner_step)
+            * downstream_scale,
         config.optimizer_beta1,
         config.optimizer_beta2,
         config.optimizer_epsilon,

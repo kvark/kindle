@@ -156,6 +156,10 @@ def main():
                         help="fresh training: per-update L2-Init regenerative blend rate in (0, 0.5) toward initial weights on non-encoder world and behavior params")
     parser.add_argument("--weight-decay", type=float,
                         help="fresh training: decoupled LaProp weight decay (>= 0)")
+    parser.add_argument("--downstream-warmup-updates", type=int,
+                        help="fresh training: updates over which non-encoder world/behavior LR ramps from --downstream-warmup-floor to 1.0")
+    parser.add_argument("--downstream-warmup-floor", type=float,
+                        help="fresh training: initial downstream LR multiplier in (0, 1] during --downstream-warmup-updates (default 0.1)")
     parser.add_argument("--disagreement-scale", type=float, default=0.0,
                         help="CDP exploration: current latent disagreement in imagined and replay returns; zero disables the ensemble")
     parser.add_argument("--replay-capacity", type=int, default=100000)
@@ -389,7 +393,7 @@ def main():
         "--acting-drop-update", "--acting-temperature", "--acting-unimix", "--dynamics-learning-rate",
         "--cdp", "--cdp-centered", "--cdp-spatial", "--cdp-vicreg-variance", "--cdp-vicreg-covariance",
         "--cdp-target-ema-rate", "--cdp-scale", "--disagreement-scale", "--policy-ema-rate", "--world-ema-rate",
-        "--l2-init-rate", "--weight-decay", "--training-precision",
+        "--l2-init-rate", "--weight-decay", "--downstream-warmup-updates", "--downstream-warmup-floor", "--training-precision",
         "--replay-compact",
     }
     if args.restore and any(arg.split("=", 1)[0] in training_options for arg in sys.argv[1:]):
@@ -501,6 +505,16 @@ def main():
             parser.error("weight-decay must be finite and non-negative")
         if args.evaluate:
             parser.error("weight-decay requires fresh training")
+    if args.downstream_warmup_updates is not None:
+        if args.downstream_warmup_updates <= 0:
+            parser.error("downstream-warmup-updates must be positive")
+        if args.evaluate:
+            parser.error("downstream-warmup-updates requires fresh training")
+    if args.downstream_warmup_floor is not None:
+        if not math.isfinite(args.downstream_warmup_floor) or not 0 < args.downstream_warmup_floor <= 1:
+            parser.error("downstream-warmup-floor must be finite and in (0, 1]")
+        if args.downstream_warmup_updates is None:
+            parser.error("downstream-warmup-floor requires --downstream-warmup-updates")
     if not math.isfinite(args.disagreement_scale) or args.disagreement_scale < 0:
         parser.error("disagreement-scale must be finite and non-negative")
     if args.disagreement_scale and not args.cdp:
@@ -602,6 +616,10 @@ def main():
             config["l2_init_rate"] = args.l2_init_rate
         if args.weight_decay is not None:
             config["weight_decay"] = args.weight_decay
+        if args.downstream_warmup_updates is not None:
+            config["downstream_warmup_updates"] = args.downstream_warmup_updates
+        if args.downstream_warmup_floor is not None:
+            config["downstream_warmup_floor"] = args.downstream_warmup_floor
         if learned_rgb:
             config["observation_kind"] = f"rgb{args.image_size or 64}"
             if args.replay_compact:

@@ -4103,6 +4103,77 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires GPU; verifies downstream warmup scales non-encoder LR while keeping encoder at full rate"]
+    fn tiny_downstream_warmup_keeps_encoder_full_rate() {
+        let run_one_step = |warmup_updates: u64, gpu: Arc<blade_graphics::Context>| {
+            let mut config = DreamerConfig::tiny(3);
+            config.observation_kind = super::super::config::ObservationKind::rgb(32);
+            config.loss_scales.reconstruction = 0.0;
+            config.loss_scales.future_prediction = 1.0;
+            config.cdp_centered = true;
+            config.cdp_target_ema_rate = Some(0.01);
+            config.learning_rate = 1e-3;
+            config.encoder_learning_rate = Some(1e-3);
+            config.learning_rate_warmup = 0;
+            config.downstream_warmup_updates = warmup_updates;
+            config.downstream_warmup_floor = 0.05;
+            config.seed = 909;
+            let mut core = DreamerCore::with_gpu(config.clone(), gpu);
+            let enc_name = "world.representation.encoder.cnn0.weight";
+            let dyn_name = "world.dynamics.core.dynhid0.weight";
+            let enc_before = core.world_train.read_params(&[enc_name]).pop().unwrap();
+            let dyn_before = core.world_train.read_params(&[dyn_name]).pop().unwrap();
+            let obs = |v: f32| Observation::rgb(vec![v; config.observation_dim()], 32);
+            for step in 0..48 {
+                core.begin_episode(obs((step % 5) as f32 * 0.1 - 0.2));
+                let _ = core.act(ActionMode::Sample, None);
+                core.observe(
+                    obs(((step + 1) % 5) as f32 * 0.1 - 0.2),
+                    Reward {
+                        extrinsic: f32::from(step % 3 == 0),
+                        intrinsic: 0.0,
+                    },
+                    FrameFlags {
+                        is_last: true,
+                        is_terminal: true,
+                        ..FrameFlags::default()
+                    },
+                );
+            }
+            core.learn().expect("replay learns");
+            let enc_after = core.world_train.read_params(&[enc_name]).pop().unwrap();
+            let dyn_after = core.world_train.read_params(&[dyn_name]).pop().unwrap();
+            let delta = |a: &[f32], b: &[f32]| -> f32 {
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| (x - y).powi(2))
+                    .sum::<f32>()
+                    .sqrt()
+            };
+            (
+                delta(&enc_before, &enc_after),
+                delta(&dyn_before, &dyn_after),
+            )
+        };
+        let gpu = Arc::new(crate::init_gpu_context().unwrap());
+        let (enc_base, dyn_base) = run_one_step(0, Arc::clone(&gpu));
+        let (enc_warm, dyn_warm) = run_one_step(1_000, gpu);
+        assert!(enc_base > 0.0 && dyn_base > 0.0);
+        // Encoder delta stays at full rate (within 1% of baseline).
+        let enc_ratio = enc_warm / enc_base;
+        assert!(
+            (enc_ratio - 1.0).abs() < 0.02,
+            "encoder should stay at full LR: ratio={enc_ratio} (warm={enc_warm}, base={enc_base})"
+        );
+        // Dynamics delta scales down to ~0.05x floor.
+        let dyn_ratio = dyn_warm / dyn_base;
+        assert!(
+            (dyn_ratio - 0.05).abs() < 0.01,
+            "dynamics should scale to 0.05x floor: ratio={dyn_ratio} (warm={dyn_warm}, base={dyn_base})"
+        );
+    }
+
+    #[test]
     #[ignore = "builds the full 12M baseline GPU sessions"]
     fn default_agent_sessions_build() {
         let agent = DreamerCore::new(DreamerConfig::new(4)).unwrap();

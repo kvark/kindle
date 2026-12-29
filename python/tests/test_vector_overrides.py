@@ -114,6 +114,7 @@ def test_live_learning_cdp_and_policy_ema_flags(monkeypatch, tmp_path):
         "--cdp-vicreg-variance", "25", "--cdp-vicreg-covariance", "1",
         "--policy-ema-rate", "0.002", "--world-ema-rate", "0.00004",
         "--l2-init-rate", "0.00001", "--weight-decay", "0.0001",
+        "--downstream-warmup-updates", "75000", "--downstream-warmup-floor", "0.1",
         "--image-size", "96",
     ])
     with pytest.raises(RuntimeError, match="config checked before GPU"):
@@ -127,6 +128,8 @@ def test_live_learning_cdp_and_policy_ema_flags(monkeypatch, tmp_path):
     assert cfg["world_ema_rate"] == 0.00004
     assert cfg["l2_init_rate"] == 1e-5
     assert cfg["weight_decay"] == 1e-4
+    assert cfg["downstream_warmup_updates"] == 75000
+    assert cfg["downstream_warmup_floor"] == 0.1
 
 
 @pytest.mark.parametrize("bad_args", [
@@ -134,8 +137,13 @@ def test_live_learning_cdp_and_policy_ema_flags(monkeypatch, tmp_path):
     ["--l2-init-rate", "0.5"],
     ["--l2-init-rate", "-0.01"],
     ["--weight-decay", "-0.001"],
+    ["--downstream-warmup-updates", "0"],
+    ["--downstream-warmup-floor", "0.1"],
+    ["--downstream-warmup-updates", "1000", "--downstream-warmup-floor", "0"],
+    ["--downstream-warmup-updates", "1000", "--downstream-warmup-floor", "1.5"],
     ["--l2-init-rate", "1e-5", "--evaluate", "--restore", "/nonexistent", "--observation-size", "native"],
     ["--weight-decay", "1e-4", "--evaluate", "--restore", "/nonexistent", "--observation-size", "native"],
+    ["--downstream-warmup-updates", "75000", "--evaluate", "--restore", "/nonexistent", "--observation-size", "native"],
 ])
 def test_continual_plasticity_flag_validation(monkeypatch, tmp_path, bad_args):
     monkeypatch.setattr(sys, "argv", [

@@ -214,6 +214,18 @@ fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+fn default_downstream_warmup_floor() -> f32 {
+    0.1
+}
+
+fn is_default_downstream_warmup_floor(value: &f32) -> bool {
+    *value == default_downstream_warmup_floor()
+}
+
 /// Configuration of the D3 baseline. Defaults use the upstream 12M preset;
 /// the pinned upstream default is 200M. Larger presets remain one enum change.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -350,6 +362,19 @@ pub struct DreamerConfig {
     #[serde(default)]
     pub actor_learning_starts: u64,
     pub learning_rate_warmup: u64,
+    /// Optional downstream warmup length (in learner updates) during which
+    /// non-encoder world and behavior parameters ramp linearly from
+    /// `downstream_warmup_floor` to `1.0` while `world.representation.encoder.*`
+    /// learns at its full rate. Zero disables downstream warmup.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub downstream_warmup_updates: u64,
+    /// Initial LR multiplier in `(0, 1]` for non-encoder world and behavior
+    /// parameters at update 0 when `downstream_warmup_updates > 0`.
+    #[serde(
+        default = "default_downstream_warmup_floor",
+        skip_serializing_if = "is_default_downstream_warmup_floor"
+    )]
+    pub downstream_warmup_floor: f32,
     pub optimizer_beta1: f32,
     pub optimizer_beta2: f32,
     pub optimizer_epsilon: f32,
@@ -435,6 +460,8 @@ impl DreamerConfig {
             behavior_learning_rate: None,
             actor_learning_starts: 0,
             learning_rate_warmup: 1_000,
+            downstream_warmup_updates: 0,
+            downstream_warmup_floor: default_downstream_warmup_floor(),
             optimizer_beta1: 0.9,
             optimizer_beta2: 0.999,
             optimizer_epsilon: 1e-20,
@@ -572,6 +599,18 @@ impl DreamerConfig {
         ) {
             (Some(update), Some(factor)) if learner_step >= update => factor,
             _ => 1.0,
+        }
+    }
+
+    /// Downstream (non-encoder world and behavior) LR multiplier at
+    /// `learner_step`: ramps linearly from `downstream_warmup_floor` to `1.0`
+    /// over `downstream_warmup_updates`, or `1.0` when disabled.
+    pub fn downstream_warmup_scale(&self, learner_step: u64) -> f32 {
+        if self.downstream_warmup_updates == 0 {
+            1.0
+        } else {
+            let progress = (learner_step as f32 / self.downstream_warmup_updates as f32).min(1.0);
+            self.downstream_warmup_floor + (1.0 - self.downstream_warmup_floor) * progress
         }
     }
 
@@ -833,6 +872,12 @@ impl DreamerConfig {
         }
         if !(self.weight_decay.is_finite() && self.weight_decay >= 0.0) {
             return Err("weight_decay must be finite and non-negative".into());
+        }
+        if !(self.downstream_warmup_floor.is_finite()
+            && self.downstream_warmup_floor > 0.0
+            && self.downstream_warmup_floor <= 1.0)
+        {
+            return Err("downstream_warmup_floor must be finite and in (0, 1]".into());
         }
         if !(0.0..=1.0).contains(&self.return_norm_rate) {
             return Err("return_norm_rate must be in [0, 1]".into());
@@ -1248,6 +1293,18 @@ mod tests {
         bad_ema.weight_decay = -1e-4;
         assert!(bad_ema.check().is_err());
         bad_ema.weight_decay = f32::INFINITY;
+        assert!(bad_ema.check().is_err());
+        bad_ema.weight_decay = 0.0;
+        bad_ema.downstream_warmup_updates = 75_000;
+        bad_ema.downstream_warmup_floor = 0.1;
+        assert!(bad_ema.check().is_ok());
+        assert!((bad_ema.downstream_warmup_scale(0) - 0.1).abs() < 1e-6);
+        assert!((bad_ema.downstream_warmup_scale(37_500) - 0.55).abs() < 1e-6);
+        assert!((bad_ema.downstream_warmup_scale(75_000) - 1.0).abs() < 1e-6);
+        assert!((bad_ema.downstream_warmup_scale(150_000) - 1.0).abs() < 1e-6);
+        bad_ema.downstream_warmup_floor = 0.0;
+        assert!(bad_ema.check().is_err());
+        bad_ema.downstream_warmup_floor = 1.5;
         assert!(bad_ema.check().is_err());
         let mut bad_vicreg = live.clone();
         bad_vicreg.cdp_vicreg_variance_scale = -1.0;
