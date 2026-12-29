@@ -10,13 +10,15 @@ fn main() {
 mod native {
     use clap::Parser;
     use kindle::{
-        ActionMode, DreamerAgent, DreamerConfig, FrameFlags, ObservationKind, Reward,
-        vision::capture::CaptureStream,
+        ActionComponent, ActionMode, ActionSpec, ActionValue, DreamerAgent, DreamerConfig,
+        FrameFlags, ObservationKind, Reward, vision::capture::CaptureStream,
     };
+    use rand::{SeedableRng, rngs::StdRng};
     use serde_json::json;
     use std::{
+        collections::HashSet,
         fs::{self, File},
-        io::{self, BufRead, BufReader, Write},
+        io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
         os::unix::process::CommandExt,
         path::PathBuf,
         process::{Child, Command, Stdio},
@@ -34,15 +36,50 @@ mod native {
         /// instead of using a frozen `--encoder` checkpoint.
         #[arg(long)]
         live_rgb: bool,
-        /// Learned-RGB input side (64 or 96) when `--live-rgb` is enabled.
+        /// Learned-RGB input side (64, 96, or 128) when `--live-rgb` is enabled.
         #[arg(long, default_value_t = 64)]
         image_size: usize,
+        /// Optional learned spatial attention-pool query count (bounds posterior width at 96/128).
+        #[arg(long)]
+        attention_pool: Option<usize>,
         /// Replay train ratio (updates per batch_size*batch_length actions).
         #[arg(long, default_value_t = 32.0)]
         train_ratio: f32,
         /// Intrinsic latent disagreement exploration scale (0 disables ensemble).
         #[arg(long, default_value_t = 0.0)]
         disagreement_scale: f32,
+        /// Use composable hybrid FPS ActionSpec: MultiBinary(5) [W,S,A,D,Space]
+        /// + Discrete(3) [turn-left, straight, turn-right] instead of 7-key discrete.
+        #[arg(long)]
+        hybrid_actions: bool,
+        /// Engine frames per agent decision (4 at 60 Hz = 15 Hz decision rate).
+        #[arg(long, default_value_t = 1)]
+        action_repeat: usize,
+        /// Environment variable name used by the game binary to write a 64-byte
+        /// binary pose telemetry SHM file (enables sparse novel-cell + kill reward).
+        #[arg(long)]
+        pose_env: Option<String>,
+        /// Reset E1M1 every N agent decisions (0 = single continuous life).
+        #[arg(long, default_value_t = 0)]
+        episode_steps: usize,
+        /// Act uniformly at random (zero learning) as an apples-to-apples baseline.
+        #[arg(long)]
+        random_policy: bool,
+        /// Random seed for the agent / baseline.
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// Optional learning rate override.
+        #[arg(long)]
+        lr: Option<f32>,
+        /// Optional LR warmup updates override.
+        #[arg(long)]
+        warmup: Option<u64>,
+        /// Optional online shadow EMA rate for actor/world (omit for direct sync).
+        #[arg(long)]
+        ema_rate: Option<f32>,
+        /// Replay buffer capacity in frames.
+        #[arg(long, default_value_t = 16_384)]
+        replay_capacity: usize,
         #[arg(long)]
         game: PathBuf,
         /// Directory containing id1/pak0.pak. Existing configs are not copied.
@@ -65,11 +102,71 @@ mod native {
         snapshot_at: Option<usize>,
     }
 
+    #[derive(Clone, Copy, Debug)]
+    struct PoseSample {
+        x: f32,
+        y: f32,
+        z: f32,
+        pitch: f32,
+        yaw: f32,
+        health: f32,
+        kills: f32,
+    }
+
+    struct PoseReader {
+        path: PathBuf,
+        last: Option<PoseSample>,
+    }
+
+    impl PoseReader {
+        fn new(path: PathBuf) -> Self {
+            Self { path, last: None }
+        }
+
+        fn poll(&mut self) -> Option<PoseSample> {
+            let mut buf = [0u8; 64];
+            for _ in 0..8 {
+                let Ok(mut file) = File::open(&self.path) else {
+                    return self.last;
+                };
+                if file.read_exact(&mut buf).is_err() {
+                    return self.last;
+                }
+                let tick0 = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+                if tick0 == 0 || tick0 % 2 == 1 {
+                    continue;
+                }
+                let f32_at = |off: usize| f32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+                // Re-read tick to confirm seqlock stability.
+                let mut tick_check = [0u8; 4];
+                if file.seek(SeekFrom::Start(0)).is_ok()
+                    && file.read_exact(&mut tick_check).is_ok()
+                    && u32::from_le_bytes(tick_check) == tick0
+                {
+                    let sample = PoseSample {
+                        x: f32_at(16),
+                        y: f32_at(20),
+                        z: f32_at(24),
+                        pitch: f32_at(28),
+                        yaw: f32_at(32),
+                        health: f32_at(40),
+                        kills: f32_at(48),
+                    };
+                    if sample.x.is_finite() && sample.y.is_finite() {
+                        self.last = Some(sample);
+                    }
+                    break;
+                }
+            }
+            self.last
+        }
+    }
+
     struct X11Input {
         display: *mut libc::c_void,
         x11_lib: *mut libc::c_void,
         xtst_lib: *mut libc::c_void,
-        keycodes: [u32; 7],
+        keycodes: Vec<u32>,
         fake_key:
             unsafe extern "C" fn(*mut libc::c_void, u32, libc::c_int, libc::c_ulong) -> libc::c_int,
         flush: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int,
@@ -77,7 +174,7 @@ mod native {
     }
 
     impl X11Input {
-        fn open(display_name: &str, keys: &[&str; 7]) -> io::Result<Self> {
+        fn open(display_name: &str, keys: &[&str]) -> io::Result<Self> {
             use std::ffi::{CStr, CString};
             unsafe {
                 let load_sym =
@@ -171,8 +268,8 @@ mod native {
                     }
                     xfree(children.cast());
                 }
-                let mut keycodes = [0u32; 7];
-                for (slot, key) in keycodes.iter_mut().zip(keys.iter()) {
+                let mut keycodes = Vec::with_capacity(keys.len());
+                for key in keys {
                     let c_key = CString::new(*key).unwrap();
                     let sym = str_to_keysym(c_key.as_ptr());
                     let code = keysym_to_keycode(display, sym);
@@ -182,7 +279,7 @@ mod native {
                         libc::dlclose(x11_lib);
                         return Err(io::Error::other(format!("unknown X11 key {key}")));
                     }
-                    *slot = u32::from(code);
+                    keycodes.push(u32::from(code));
                 }
                 Ok(Self {
                     display,
@@ -247,22 +344,38 @@ mod native {
     }
 
     pub fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
-        if args.steps == 0 {
-            return Err("steps must be positive".into());
+        if args.steps == 0 || args.action_repeat == 0 {
+            return Err("steps and action_repeat must be positive".into());
         }
         fs::create_dir_all(&args.output)?;
         let root = args.output.canonicalize()?;
         let mut result = File::create_new(root.join("frames.jsonl"))?;
-        let mut config = if args.tiny_world {
-            DreamerConfig::tiny(7)
+        let action_spec = if args.hybrid_actions {
+            ActionSpec::new(vec![
+                ActionComponent::MultiBinary { count: 5 }, // W, S, A, D, Space
+                ActionComponent::Discrete { classes: 3 },  // Left, Straight, Right
+            ])
         } else {
-            DreamerConfig::new(7)
+            ActionSpec::discrete(7)
         };
-        config.replay_capacity = 4096;
+        let mut config = if args.tiny_world {
+            DreamerConfig::tiny_with_action_spec(action_spec.clone())
+        } else {
+            DreamerConfig::with_action_spec(action_spec.clone())
+        };
+        config.seed = args.seed;
+        config.replay_capacity = args.replay_capacity;
         config.train_ratio = args.train_ratio;
+        if let Some(lr) = args.lr {
+            config.learning_rate = lr;
+        }
+        if let Some(warmup) = args.warmup {
+            config.learning_rate_warmup = warmup;
+        }
         config.loss_scales.reconstruction = 0.0;
         if args.live_rgb {
             config.observation_kind = ObservationKind::rgb(args.image_size);
+            config.rgb_attention_pool_queries = args.attention_pool;
             config.replay_compact_rgb = true;
             config.batch_size = if args.tiny_world { 2 } else { 16 };
             config.batch_length = if args.tiny_world { 4 } else { 16 };
@@ -273,8 +386,8 @@ mod native {
             config.cdp_target_ema_rate = Some(0.002);
             config.cdp_vicreg_variance_scale = 0.2;
             config.cdp_vicreg_covariance_scale = 0.01;
-            config.policy_ema_rate = Some(5e-4);
-            config.world_ema_rate = Some(5e-4);
+            config.policy_ema_rate = args.ema_rate;
+            config.world_ema_rate = args.ema_rate;
             config.actor_critic_gradient = true;
             if args.disagreement_scale > 0.0 {
                 config.disagreement_bonus = true;
@@ -304,7 +417,7 @@ mod native {
         }
         let budget = agent.core().gpu_memory_budget();
         assert!(budget.budget_bytes.saturating_sub(budget.usage_bytes) >= 2 << 30);
-        if args.learn {
+        if args.learn && !args.random_policy {
             agent.save_checkpoint(root.join("initial"))?;
         }
 
@@ -335,37 +448,41 @@ mod native {
         )?;
         fs::write(
             game_data.join("id1/autoexec.cfg"),
-            "bind w +forward\nbind s +back\nbind a +moveleft\nbind d +moveright\nbind Left +left\nbind Right +right\nbind space +attack\nvid_vsync 0\nhost_maxfps 0\nhost_framerate 0.016666667\nmap e1m1\n",
+            "bind w +forward\nbind s +back\nbind a +moveleft\nbind d +moveright\nbind Left +left\nbind Right +right\nbind space +attack\nbind r \"map e1m1\"\ncl_yawspeed 180\nvid_vsync 0\nhost_maxfps 0\nhost_framerate 0.016666667\nmap e1m1\n",
         )?;
         let socket = root.join("capture.sock");
+        let pose_shm = PathBuf::from(format!("/dev/shm/kindle-pose-{}", std::process::id()));
+        let _ = fs::remove_file(&pose_shm);
         let shm = format!("kindle-gpu-{}", std::process::id());
-        let mut game = OwnedChild::spawn(
-            Command::new(args.game.canonicalize()?)
-                .current_dir(&game_data)
-                .args([
-                    "-nosound", "-window", "-width", "640", "-height", "480", "-basedir",
-                ])
-                .arg(&game_data)
-                .arg("-userdir")
-                .arg(&game_data)
-                .env("DISPLAY", &display_name)
-                .env("SDL_VIDEODRIVER", "x11")
-                .env("VK_LAYER_PATH", args.dullahan.canonicalize()?)
-                .env(
-                    "LD_LIBRARY_PATH",
-                    args.dullahan.canonicalize()?.join("target/release"),
-                )
-                .env("VK_INSTANCE_LAYERS", "VK_LAYER_PRIVATE_dullahan")
-                .env("VK_LAYER_DULLAHAN_MODE", "opaque")
-                .env("VK_LAYER_DULLAHAN_SURFACE_EXTENT", "640x480")
-                .env("VK_LAYER_DULLAHAN_SHM_NAME", &shm)
-                .env("VK_LAYER_DULLAHAN_GPU_SOCKET", &socket)
-                .env("VK_LAYER_DULLAHAN_GPU_SYNC", "1")
-                .env("RUST_LOG", "info")
-                .stdin(Stdio::null())
-                .stdout(File::create_new(root.join("game.stdout"))?)
-                .stderr(File::create_new(root.join("game.stderr"))?),
-        )?;
+        let mut cmd = Command::new(args.game.canonicalize()?);
+        cmd.current_dir(&game_data)
+            .args([
+                "-nosound", "-window", "-width", "640", "-height", "480", "-basedir",
+            ])
+            .arg(&game_data)
+            .arg("-userdir")
+            .arg(&game_data)
+            .env("DISPLAY", &display_name)
+            .env("SDL_VIDEODRIVER", "x11")
+            .env("VK_LAYER_PATH", args.dullahan.canonicalize()?)
+            .env(
+                "LD_LIBRARY_PATH",
+                args.dullahan.canonicalize()?.join("target/release"),
+            )
+            .env("VK_INSTANCE_LAYERS", "VK_LAYER_PRIVATE_dullahan")
+            .env("VK_LAYER_DULLAHAN_MODE", "opaque")
+            .env("VK_LAYER_DULLAHAN_SURFACE_EXTENT", "640x480")
+            .env("VK_LAYER_DULLAHAN_SHM_NAME", &shm)
+            .env("VK_LAYER_DULLAHAN_GPU_SOCKET", &socket)
+            .env("VK_LAYER_DULLAHAN_GPU_SYNC", "1")
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::null())
+            .stdout(File::create_new(root.join("game.stdout"))?)
+            .stderr(File::create_new(root.join("game.stderr"))?);
+        if let Some(env_name) = &args.pose_env {
+            cmd.env(env_name, &pose_shm);
+        }
+        let mut game = OwnedChild::spawn(&mut cmd)?;
         let deadline = Instant::now() + Duration::from_secs(30);
         while !socket.exists() {
             if game.0.try_wait()?.is_some() || Instant::now() > deadline {
@@ -377,12 +494,55 @@ mod native {
         let mut capture = unsafe {
             CaptureStream::connect(agent.gpu_context(), &socket, Duration::from_secs(30))?
         };
-        let keys = ["w", "s", "a", "d", "Left", "Right", "space"];
+        // Key order: 0=w, 1=s, 2=a, 3=d, 4=Left, 5=Right, 6=space, 7=r (episode reset).
+        let keys = ["w", "s", "a", "d", "Left", "Right", "space", "r"];
         let x11_input = X11Input::open(&display_name, &keys)?;
+        let mut pose_reader = args
+            .pose_env
+            .as_ref()
+            .map(|_| PoseReader::new(pose_shm.clone()));
+        let mut rng = StdRng::seed_from_u64(args.seed ^ 0x9e37_79b9_7f4a_7c15);
+        let zero_logits = vec![0.0_f32; action_spec.vector_dim()];
+
         let started = Instant::now();
-        let mut counts = [0u64; 7];
-        let mut held: Option<usize> = None;
+        let mut key_counts = [0u64; 7];
+        let mut held_keys = [false; 7];
         let mut latencies_ms = Vec::with_capacity(args.steps);
+        let mut update_ms = Vec::new();
+        let mut visited_cells: HashSet<(i32, i32)> = HashSet::new();
+        let mut all_visited_cells: HashSet<(i32, i32)> = HashSet::new();
+        let mut spawn_xy: Option<(f32, f32)> = None;
+        let mut prev_kills = 0.0_f32;
+        let mut ep_kills = 0u32;
+        let mut total_kills = 0u32;
+        let mut ep_max_dist = 0.0_f32;
+        let mut ep_cells = 0usize;
+        let mut ep_step = 0usize;
+        let mut total_reward = 0.0_f64;
+        let mut episode_summaries: Vec<serde_json::Value> = Vec::new();
+        let mut need_first = true;
+
+        let release_all = |input: &X11Input, held: &mut [bool; 7]| {
+            for (idx, on) in held.iter_mut().enumerate() {
+                if *on {
+                    input.send_key(idx, false);
+                    *on = false;
+                }
+            }
+        };
+
+        // Wait until the map finishes loading and the player spawns with health > 0.
+        if let Some(reader) = pose_reader.as_mut() {
+            for _ in 0..120 {
+                if reader.poll().is_some_and(|p| p.health > 0.0) {
+                    break;
+                }
+                let f = capture.next_frame()?;
+                f.finish(false)?;
+            }
+        }
+        let mut saw_alive = false;
+
         for step in 0..=args.steps {
             let frame = capture.next_frame()?;
             let info = frame.info();
@@ -392,31 +552,186 @@ mod native {
                 write!(file, "P6\n{} {}\n255\n", rgb.width(), rgb.height())?;
                 file.write_all(rgb.pixels())?;
             }
+            let pose = pose_reader.as_mut().and_then(PoseReader::poll);
+            let mut extrinsic = 0.0_f32;
+            let mut died = false;
+            if let Some(p) = pose {
+                if p.health > 0.0 {
+                    saw_alive = true;
+                }
+                let (sx, sy) = *spawn_xy.get_or_insert((p.x, p.y));
+                let dist = (p.x - sx).hypot(p.y - sy);
+                ep_max_dist = ep_max_dist.max(dist);
+                let cell = ((p.x / 96.0).floor() as i32, (p.y / 96.0).floor() as i32);
+                all_visited_cells.insert(cell);
+                if visited_cells.insert(cell) && !need_first {
+                    extrinsic += 1.0;
+                    ep_cells += 1;
+                    total_reward += 1.0;
+                }
+                if !need_first && p.kills > prev_kills {
+                    let delta = (p.kills - prev_kills).round().max(0.0) as u32;
+                    extrinsic += 5.0 * delta as f32;
+                    ep_kills += delta;
+                    total_kills += delta;
+                    total_reward += 5.0 * f64::from(delta);
+                }
+                prev_kills = p.kills;
+                if saw_alive && !need_first && p.health <= 0.0 {
+                    died = true;
+                }
+            }
+            let hit_episode_limit = args.episode_steps > 0
+                && !need_first
+                && ep_step >= args.episode_steps
+                && step < args.steps;
+            let reset_now = (hit_episode_limit || died) && step < args.steps;
+            let is_last = step == args.steps || reset_now;
             let boundary = FrameFlags {
-                is_first: step == 0,
-                is_last: step == args.steps,
-                is_terminal: false,
+                is_first: need_first,
+                is_last,
+                is_terminal: died && !need_first,
             };
             let acting = Instant::now();
-            agent.observe_gpu(frame.frame(), boundary, Reward::default());
+            agent.observe_gpu(
+                frame.frame(),
+                boundary,
+                Reward {
+                    extrinsic,
+                    intrinsic: 0.0,
+                },
+            );
             if step == args.steps {
+                release_all(&x11_input, &mut held_keys);
                 frame.finish(true)?;
+                if args.pose_env.is_some() {
+                    episode_summaries.push(json!({
+                        "episode": episode_summaries.len(),
+                        "steps": ep_step,
+                        "cells": visited_cells.len(),
+                        "novel_reward": ep_cells,
+                        "kills": ep_kills,
+                        "max_dist": ep_max_dist,
+                        "died": died,
+                    }));
+                }
                 break;
             }
-            let action = agent.act(ActionMode::Sample, None);
+            if reset_now {
+                release_all(&x11_input, &mut held_keys);
+                episode_summaries.push(json!({
+                    "episode": episode_summaries.len(),
+                    "steps": ep_step,
+                    "cells": visited_cells.len(),
+                    "novel_reward": ep_cells,
+                    "kills": ep_kills,
+                    "max_dist": ep_max_dist,
+                    "died": died,
+                }));
+                eprintln!(
+                    "ep={} step={step}/{} updates={} cells={} kills={} max_dist={:.1} died={died} total_unique_cells={}",
+                    episode_summaries.len(),
+                    args.steps,
+                    agent.core().learner_step(),
+                    visited_cells.len(),
+                    ep_kills,
+                    ep_max_dist,
+                    all_visited_cells.len()
+                );
+                // Reload E1M1 via `r` key and drain until player respawns with health > 0.
+                x11_input.send_key(7, true);
+                frame.finish(false)?;
+                for drain in 0..120 {
+                    let f = capture.next_frame()?;
+                    if drain == 0 {
+                        x11_input.send_key(7, false);
+                    }
+                    f.finish(false)?;
+                    if drain >= 8
+                        && pose_reader
+                            .as_mut()
+                            .is_none_or(|r| r.poll().is_some_and(|p| p.health > 0.0))
+                    {
+                        break;
+                    }
+                }
+                visited_cells.clear();
+                spawn_xy = None;
+                saw_alive = false;
+                prev_kills = 0.0;
+                ep_kills = 0;
+                ep_max_dist = 0.0;
+                ep_cells = 0;
+                ep_step = 0;
+                need_first = true;
+                continue;
+            }
+            need_first = false;
+            ep_step += 1;
+
+            let mut desired_keys = [false; 7];
+            let action_log: serde_json::Value = if args.hybrid_actions {
+                let indices = if args.random_policy {
+                    let rand_idx = action_spec.sample_logits(
+                        &zero_logits,
+                        0.0,
+                        1.0,
+                        ActionMode::Sample,
+                        None,
+                        &mut rng,
+                    );
+                    // Keep agent state machine synced with a dummy act when random_policy is set.
+                    let _ = agent.act_multi(ActionMode::Sample, None);
+                    rand_idx
+                } else {
+                    agent.act_multi(ActionMode::Sample, None)
+                };
+                let decoded = action_spec.decode(&indices);
+                if let [ActionValue::MultiBinary(bits), ActionValue::Discrete(turn)] =
+                    decoded.as_slice()
+                {
+                    // bits: [W, S, A, D, Space] -> keys [0, 1, 2, 3, 6]
+                    desired_keys[0] = bits[0];
+                    desired_keys[1] = bits[1];
+                    desired_keys[2] = bits[2];
+                    desired_keys[3] = bits[3];
+                    desired_keys[6] = bits[4];
+                    // turn: 0=Left(4), 1=Straight, 2=Right(5)
+                    desired_keys[4] = *turn == 0;
+                    desired_keys[5] = *turn == 2;
+                }
+                json!(indices.as_u16_slice())
+            } else {
+                let chosen = if args.random_policy {
+                    let _ = agent.act(ActionMode::Sample, None);
+                    action_spec
+                        .sample_logits(&zero_logits, 0.0, 1.0, ActionMode::Sample, None, &mut rng)
+                        .as_single()
+                        .unwrap()
+                } else {
+                    agent.act(ActionMode::Sample, None)
+                };
+                desired_keys[chosen] = true;
+                json!(chosen)
+            };
             let policy_seconds = acting.elapsed().as_secs_f64();
             latencies_ms.push(policy_seconds * 1_000.0);
-            counts[action] += 1;
-            if held != Some(action) {
-                if let Some(previous) = held {
-                    x11_input.send_key(previous, false);
+            for (idx, (&want, held)) in desired_keys.iter().zip(held_keys.iter_mut()).enumerate() {
+                if want {
+                    key_counts[idx] += 1;
                 }
-                x11_input.send_key(action, true);
-                held = Some(action);
+                if want != *held {
+                    x11_input.send_key(idx, want);
+                    *held = want;
+                }
             }
             frame.finish(false)?;
-            let reports = if args.learn {
-                agent.learn_scheduled(1)
+            for _ in 1..args.action_repeat {
+                let skip = capture.next_frame()?;
+                skip.finish(false)?;
+            }
+            let reports = if args.learn && !args.random_policy {
+                agent.learn_scheduled(4)
             } else {
                 Vec::new()
             };
@@ -424,13 +739,26 @@ mod native {
                 assert!(
                     report.world.total_loss.is_finite() && report.behavior.total_loss.is_finite()
                 );
+                update_ms.push(report.timing.total_seconds * 1_000.0);
             }
             let memory = agent.core().gpu_memory_budget();
             assert!(memory.budget_bytes.saturating_sub(memory.usage_bytes) >= 2 << 30);
             writeln!(
                 result,
                 "{}",
-                json!({"step":step,"action":action,"width":info.width,"height":info.height,"policy_seconds":policy_seconds,"updates":reports.len(),"world_loss":reports.last().map(|r| r.world.total_loss),"behavior_loss":reports.last().map(|r| r.behavior.total_loss),"memory":memory})
+                json!({
+                    "step": step,
+                    "action": action_log,
+                    "reward": extrinsic,
+                    "pose": pose.map(|p| [p.x, p.y, p.z, p.pitch, p.yaw, p.health, p.kills]),
+                    "width": info.width,
+                    "height": info.height,
+                    "policy_seconds": policy_seconds,
+                    "updates": reports.len(),
+                    "world_loss": reports.last().map(|r| r.world.total_loss),
+                    "behavior_loss": reports.last().map(|r| r.behavior.total_loss),
+                    "memory": memory,
+                })
             )?;
         }
         drop(capture);
@@ -439,32 +767,57 @@ mod native {
         drop(display);
         // The game may be killed before the layer's normal SHM destructor.
         let _ = fs::remove_file(PathBuf::from("/dev/shm").join(shm));
-        if args.learn {
+        let _ = fs::remove_file(&pose_shm);
+        if args.learn && !args.random_policy {
             agent.save_checkpoint(root.join("final"))?;
         }
         latencies_ms.sort_by(f64::total_cmp);
-        let pct = |p: f64| -> f64 {
-            if latencies_ms.is_empty() {
+        update_ms.sort_by(f64::total_cmp);
+        let pct_of = |vals: &[f64], p: f64| -> f64 {
+            if vals.is_empty() {
                 0.0
             } else {
-                let idx = ((latencies_ms.len() - 1) as f64 * p).round() as usize;
-                latencies_ms[idx]
+                let idx = ((vals.len() - 1) as f64 * p).round() as usize;
+                vals[idx]
             }
+        };
+        let update_p50 = pct_of(&update_ms, 0.50);
+        let update_p95 = pct_of(&update_ms, 0.95);
+        // Sustainable train_ratio at 15 Hz real-time play (batch_size*batch_length=256):
+        // updates_per_sec = 1000 / update_p50; TR = updates_per_sec * 256 / 15.
+        let batch_frames =
+            (agent.core().config().batch_size * agent.core().config().batch_length) as f64;
+        let sustainable_tr_15hz = if update_p50 > 0.0 {
+            (1_000.0 / update_p50) * batch_frames / 15.0
+        } else {
+            0.0
         };
         let summary = json!({
             "device": device,
             "live_rgb": args.live_rgb,
+            "image_size": args.image_size,
+            "attention_pool": args.attention_pool,
+            "hybrid_actions": args.hybrid_actions,
+            "action_repeat": args.action_repeat,
+            "random_policy": args.random_policy,
             "steps": args.steps,
-            "actions": counts,
+            "actions": key_counts,
             "seconds": started.elapsed().as_secs_f64(),
-            "policy_p50_ms": pct(0.50),
-            "policy_p95_ms": pct(0.95),
-            "policy_max_ms": pct(1.00),
+            "policy_p50_ms": pct_of(&latencies_ms, 0.50),
+            "policy_p95_ms": pct_of(&latencies_ms, 0.95),
+            "policy_max_ms": pct_of(&latencies_ms, 1.00),
+            "update_p50_ms": update_p50,
+            "update_p95_ms": update_p95,
+            "sustainable_tr_15hz": sustainable_tr_15hz,
             "updates": agent.core().learner_step(),
             "acting_pixel_readbacks": 0,
             "diagnostic_pixel_readbacks": usize::from(args.snapshot_at.is_some_and(|step| step <= args.steps)),
             "live_feature_readbacks": 0,
-            "reward_adapter": false,
+            "reward_adapter": args.pose_env.is_some(),
+            "total_reward": total_reward,
+            "total_kills": total_kills,
+            "total_unique_cells": all_visited_cells.len(),
+            "episodes": episode_summaries,
             "competence_claim": false
         });
         fs::write(

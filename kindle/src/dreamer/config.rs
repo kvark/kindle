@@ -257,6 +257,11 @@ pub struct DreamerConfig {
     /// a non-jittering target while keeping the live CNN encoder unfrozen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cdp_target_ema_rate: Option<f32>,
+    /// Optional learned cross-attention pooling over RGB spatial encoder tokens
+    /// before the posterior MLP. Bounds posterior width to `queries * C` even at
+    /// `96x96` or `128x128` while keeping full dense spatial tokens for CDP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rgb_attention_pool_queries: Option<usize>,
     /// Per-patch hidden width immediately before the 64-channel feature decoder
     /// output. Fresh configs use 64 to avoid a hard affine rank bottleneck.
     /// Zero preserves the preset vision depth for legacy checkpoints.
@@ -395,6 +400,7 @@ impl DreamerConfig {
             cdp_vicreg_variance_scale: 0.0,
             cdp_vicreg_covariance_scale: 0.0,
             cdp_target_ema_rate: None,
+            rgb_attention_pool_queries: None,
             observation_decoder_depth: OBSERVATION_CHANNELS,
             // Full visual replay entries are intentionally compressed to a
             // fixed 7x7x64 map. 100k entries are ~1.25 GB before RSSM context.
@@ -570,6 +576,18 @@ impl DreamerConfig {
         self.network().vision_depth * 4
     }
 
+    /// Width of the encoded observation entering the posterior MLP after optional
+    /// spatial attention pooling.
+    pub(crate) fn posterior_encoded_dim(&self) -> usize {
+        if self.observation_kind.is_rgb()
+            && let Some(queries) = self.rgb_attention_pool_queries
+        {
+            queries * self.rgb_encoded_channels()
+        } else {
+            self.encoded_observation_dim()
+        }
+    }
+
     /// Width of one stored device-replay observation in 32-bit words.
     pub fn replay_observation_words(&self) -> usize {
         if self.replay_compact_rgb {
@@ -716,9 +734,17 @@ impl DreamerConfig {
             }
         }
         if let ObservationKind::Rgb { side } = self.observation_kind
-            && !matches!(side, 32 | 48 | 64 | 96)
+            && !matches!(side, 32 | 48 | 64 | 96 | 128)
         {
-            return Err("RGB observation side must be 32, 48, 64, or 96".into());
+            return Err("RGB observation side must be 32, 48, 64, 96, or 128".into());
+        }
+        if let Some(queries) = self.rgb_attention_pool_queries {
+            if !self.observation_kind.is_rgb() {
+                return Err("rgb_attention_pool_queries requires learned-RGB observations".into());
+            }
+            if queries == 0 {
+                return Err("rgb_attention_pool_queries must be positive".into());
+            }
         }
         if self.replay_compact_rgb
             && (!self.observation_kind.is_rgb() || !self.observation_dim().is_multiple_of(4))

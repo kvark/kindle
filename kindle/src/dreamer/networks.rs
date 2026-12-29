@@ -530,7 +530,73 @@ impl FeatureEncoder {
     }
 }
 
+/// Learned cross-attention pooler over RGB spatial tokens `[batch, tokens, C]`
+/// producing `[batch, queries * C]` so higher-resolution encoders (`96x96`,
+/// `128x128`) keep a bounded posterior MLP without dropping dense spatial CDP.
+pub(crate) struct SpatialAttentionPool {
+    pos_embed: NodeId,
+    queries: NodeId,
+    key_proj: nn::Linear,
+    key_norm: nn::RmsNorm,
+    val_proj: nn::Linear,
+    tokens: usize,
+    queries_count: usize,
+    channels: usize,
+}
+
+impl SpatialAttentionPool {
+    pub(crate) fn new(
+        graph: &mut Graph,
+        prefix: &str,
+        tokens: usize,
+        queries_count: usize,
+        channels: usize,
+    ) -> Self {
+        Self {
+            pos_embed: graph.parameter(&format!("{prefix}.pos_embed"), &[tokens, channels]),
+            queries: graph.parameter(&format!("{prefix}.queries"), &[queries_count, channels]),
+            key_proj: nn::Linear::new(graph, &format!("{prefix}.key"), channels, channels),
+            key_norm: nn::RmsNorm::new(
+                graph,
+                &format!("{prefix}.key.norm.weight"),
+                channels,
+                DREAMER_NORM_EPSILON,
+            ),
+            val_proj: nn::Linear::new(graph, &format!("{prefix}.val"), channels, channels),
+            tokens,
+            queries_count,
+            channels,
+        }
+    }
+
+    pub(crate) fn output_dim(&self) -> usize {
+        self.queries_count * self.channels
+    }
+
+    pub(crate) fn forward(&self, graph: &mut Graph, encoded: NodeId, batch: usize) -> NodeId {
+        let width = self.tokens * self.channels;
+        let pos_flat = graph.reshape(self.pos_embed, &[width]);
+        let x = graph.bias_add(encoded, pos_flat);
+        let x_flat = graph.reshape(x, &[batch * self.tokens, self.channels]);
+        let k = self.key_proj.forward(graph, x_flat);
+        let k = self.key_norm.forward(graph, k);
+        let v = self.val_proj.forward(graph, x_flat);
+        let v = graph.reshape(v, &[batch, self.tokens, self.channels]);
+        // `[batch * tokens, C] x [Q, C]^T -> [batch * tokens, Q]`
+        let scores = graph.matmul_bt(k, self.queries);
+        let scores = graph.reshape(scores, &[batch, self.tokens, self.queries_count]);
+        let scores = graph.transpose(scores);
+        let scores = graph.scale(scores, (self.channels as f32).sqrt().recip());
+        let scores = graph.reshape(scores, &[batch * self.queries_count, self.tokens]);
+        let attn = graph.softmax(scores);
+        let attn = graph.reshape(attn, &[batch, self.queries_count, self.tokens]);
+        let pooled = graph.batch_matmul(attn, v);
+        graph.reshape(pooled, &[batch, self.output_dim()])
+    }
+}
+
 pub(crate) struct Posterior {
+    pool: Option<SpatialAttentionPool>,
     hidden: LinearNorm,
     output: nn::Linear,
     encoded_dim: usize,
@@ -542,11 +608,29 @@ pub(crate) struct Posterior {
 impl Posterior {
     pub(crate) fn new(graph: &mut Graph, config: &DreamerConfig, encoded_dim: usize) -> Self {
         let size = config.network();
+        let pool = if config.observation_kind.is_rgb()
+            && let Some(queries) = config.rgb_attention_pool_queries
+        {
+            Some(SpatialAttentionPool::new(
+                graph,
+                "world.representation.posterior.pool",
+                config.rgb_spatial_tokens(),
+                queries,
+                config.rgb_encoded_channels(),
+            ))
+        } else {
+            None
+        };
+        let posterior_in_dim = pool
+            .as_ref()
+            .map_or(encoded_dim, SpatialAttentionPool::output_dim);
+        debug_assert_eq!(posterior_in_dim, config.posterior_encoded_dim());
         Self {
+            pool,
             hidden: LinearNorm::new(
                 graph,
                 "world.representation.posterior.obs0",
-                size.deter + encoded_dim,
+                size.deter + posterior_in_dim,
                 size.hidden,
             ),
             output: nn::Linear::new(
@@ -555,7 +639,7 @@ impl Posterior {
                 size.hidden,
                 size.stoch * config.latent_parameter_classes(),
             ),
-            encoded_dim,
+            encoded_dim: posterior_in_dim,
             deter: size.deter,
             stoch: size.stoch,
             classes: config.latent_parameter_classes(),
@@ -569,7 +653,11 @@ impl Posterior {
         encoded: NodeId,
         batch: usize,
     ) -> NodeId {
-        let value = concat_columns(graph, deter, encoded, batch, self.deter, self.encoded_dim);
+        let pooled = match &self.pool {
+            Some(pool) => pool.forward(graph, encoded, batch),
+            None => encoded,
+        };
+        let value = concat_columns(graph, deter, pooled, batch, self.deter, self.encoded_dim);
         let value = self.hidden.forward(graph, value);
         let logits = self.output.forward(graph, value);
         graph.reshape(logits, &[batch * self.stoch, self.classes])
@@ -1182,6 +1270,201 @@ mod block_matmul_tests {
                     exact(name, &a, &b);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn rgb128_attention_pool_bounds_posterior_width_and_compiles() {
+        let mut config = DreamerConfig::tiny(4);
+        config.observation_kind = ObservationKind::rgb(128);
+        config.replay_compact_rgb = true;
+        config.loss_scales.reconstruction = 0.0;
+        config.loss_scales.future_prediction = 500.0;
+        config.cdp_centered = true;
+        config.cdp_spatial = true;
+        config.cdp_target_ema_rate = Some(0.002);
+        config.rgb_attention_pool_queries = Some(16);
+        config.validate();
+
+        assert_eq!(config.rgb_spatial_tokens(), 64);
+        assert_eq!(
+            config.posterior_encoded_dim(),
+            16 * config.rgb_encoded_channels()
+        );
+        let graph =
+            crate::dreamer::world::build_training_graph(&config, config.world_backprop_length);
+        let obs0 = graph
+            .nodes()
+            .iter()
+            .find_map(|n| match &n.op {
+                Op::Parameter { name } if name == "world.representation.posterior.obs0.weight" => {
+                    Some(n.ty.shape.as_slice())
+                }
+                _ => None,
+            })
+            .expect("posterior obs0 weight");
+        let size = config.network();
+        assert_eq!(
+            obs0,
+            [size.deter + 16 * config.rgb_encoded_channels(), size.hidden]
+        );
+        let (plan, _) = meganeura::compile_training_graph(&graph);
+        assert!(!plan.dispatches.is_empty());
+
+        let observe = crate::dreamer::world::build_observe_graph(&config, 1);
+        let observe_plan = meganeura::compile::compile(&observe);
+        assert!(!observe_plan.dispatches.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires GPU; exact F64 forward and gradient parity for SpatialAttentionPool"]
+    fn spatial_attention_pool_matches_f64_forward_and_gradients() {
+        let (batch, tokens, queries_count, channels) = (3, 9, 4, 8);
+        let mut graph = Graph::new();
+        let encoded = graph.parameter("probe.encoded", &[batch, tokens * channels]);
+        let pool =
+            SpatialAttentionPool::new(&mut graph, "probe.pool", tokens, queries_count, channels);
+        let out = pool.forward(&mut graph, encoded, batch);
+        let target = graph.input("probe.target", &[batch, queries_count * channels]);
+        let prod = graph.mul(out, target);
+        let loss = graph.mean_all(prod);
+        graph.set_outputs(vec![loss, out]);
+
+        let gpu = std::sync::Arc::new(crate::init_gpu_context().unwrap());
+        let mut session =
+            crate::dreamer::runtime::build_session(&graph, &gpu, Mode::Training, false);
+
+        let make_vec = |len: usize, seed: f32| -> Vec<f32> {
+            (0..len)
+                .map(|i| ((i as f32 * 0.31 + seed).sin()) * 0.5)
+                .collect()
+        };
+        let encoded_v = make_vec(batch * tokens * channels, 0.1);
+        let pos_v = make_vec(tokens * channels, 1.3);
+        let queries_v = make_vec(queries_count * channels, 2.7);
+        let kw_v = make_vec(channels * channels, 3.9);
+        let kb_v = make_vec(channels, 4.1);
+        let kn_v: Vec<f32> = (0..channels).map(|i| 0.8 + 0.05 * i as f32).collect();
+        let vw_v = make_vec(channels * channels, 5.2);
+        let vb_v = make_vec(channels, 6.4);
+        let target_v = make_vec(batch * queries_count * channels, 7.5);
+
+        session.set_parameter("probe.encoded", &encoded_v);
+        session.set_parameter("probe.pool.pos_embed", &pos_v);
+        session.set_parameter("probe.pool.queries", &queries_v);
+        session.set_parameter("probe.pool.key.weight", &kw_v);
+        session.set_parameter("probe.pool.key.bias", &kb_v);
+        session.set_parameter("probe.pool.key.norm.weight", &kn_v);
+        session.set_parameter("probe.pool.val.weight", &vw_v);
+        session.set_parameter("probe.pool.val.bias", &vb_v);
+        session.set_input("probe.target", &target_v);
+        session.step();
+        session.wait();
+
+        let mut actual_loss = [0.0f32];
+        let mut actual_out = vec![0.0f32; batch * queries_count * channels];
+        let mut grad_encoded = vec![0.0f32; encoded_v.len()];
+        let mut grad_queries = vec![0.0f32; queries_v.len()];
+        session.read_output_by_index(0, &mut actual_loss);
+        session.read_output_by_index(1, &mut actual_out);
+        session.read_param_grad("probe.encoded", &mut grad_encoded);
+        session.read_param_grad("probe.pool.queries", &mut grad_queries);
+
+        let eval_f64 = |enc: &[f64], q_param: &[f64]| -> (f64, Vec<f64>) {
+            let scale = 1.0 / (channels as f64).sqrt();
+            let mut out = vec![0.0f64; batch * queries_count * channels];
+            for b in 0..batch {
+                let mut k_mat = vec![0.0f64; tokens * channels];
+                let mut v_mat = vec![0.0f64; tokens * channels];
+                for t in 0..tokens {
+                    let mut x = vec![0.0f64; channels];
+                    for c in 0..channels {
+                        x[c] = enc[b * tokens * channels + t * channels + c]
+                            + f64::from(pos_v[t * channels + c]);
+                    }
+                    let mut k_raw = vec![0.0f64; channels];
+                    for co in 0..channels {
+                        let mut ks = f64::from(kb_v[co]);
+                        let mut vs = f64::from(vb_v[co]);
+                        for ci in 0..channels {
+                            ks += x[ci] * f64::from(kw_v[ci * channels + co]);
+                            vs += x[ci] * f64::from(vw_v[ci * channels + co]);
+                        }
+                        k_raw[co] = ks;
+                        v_mat[t * channels + co] = vs;
+                    }
+                    let ms = k_raw.iter().map(|v| v * v).sum::<f64>() / channels as f64;
+                    let inv_rms = 1.0 / (ms + f64::from(DREAMER_NORM_EPSILON)).sqrt();
+                    for c in 0..channels {
+                        k_mat[t * channels + c] = k_raw[c] * inv_rms * f64::from(kn_v[c]);
+                    }
+                }
+                for q in 0..queries_count {
+                    let mut logits = vec![0.0f64; tokens];
+                    let mut max_l = f64::NEG_INFINITY;
+                    for t in 0..tokens {
+                        let mut dot = 0.0;
+                        for c in 0..channels {
+                            dot += k_mat[t * channels + c] * q_param[q * channels + c];
+                        }
+                        logits[t] = dot * scale;
+                        max_l = max_l.max(logits[t]);
+                    }
+                    let exps: Vec<f64> = logits.iter().map(|&l| (l - max_l).exp()).collect();
+                    let sum_e: f64 = exps.iter().sum();
+                    for c in 0..channels {
+                        let mut acc = 0.0;
+                        for t in 0..tokens {
+                            acc += (exps[t] / sum_e) * v_mat[t * channels + c];
+                        }
+                        out[b * queries_count * channels + q * channels + c] = acc;
+                    }
+                }
+            }
+            let loss = out
+                .iter()
+                .zip(&target_v)
+                .map(|(&o, &t)| o * f64::from(t))
+                .sum::<f64>()
+                / out.len() as f64;
+            (loss, out)
+        };
+
+        let mut enc_f64: Vec<f64> = encoded_v.iter().map(|&v| f64::from(v)).collect();
+        let mut q_f64: Vec<f64> = queries_v.iter().map(|&v| f64::from(v)).collect();
+        let (exp_loss, exp_out) = eval_f64(&enc_f64, &q_f64);
+        assert!((f64::from(actual_loss[0]) - exp_loss).abs() < 1e-6);
+        for (&a, &e) in actual_out.iter().zip(&exp_out) {
+            assert!((f64::from(a) - e).abs() < 1e-5);
+        }
+        let eps = 1e-6;
+        for i in 0..q_f64.len() {
+            let orig = q_f64[i];
+            q_f64[i] = orig + eps;
+            let (lp, _) = eval_f64(&enc_f64, &q_f64);
+            q_f64[i] = orig - eps;
+            let (lm, _) = eval_f64(&enc_f64, &q_f64);
+            q_f64[i] = orig;
+            let num = (lp - lm) / (2.0 * eps);
+            assert!(
+                (f64::from(grad_queries[i]) - num).abs() < 1e-5,
+                "queries grad[{i}]: actual={} expected={num}",
+                grad_queries[i]
+            );
+        }
+        for i in (0..enc_f64.len()).step_by(5) {
+            let orig = enc_f64[i];
+            enc_f64[i] = orig + eps;
+            let (lp, _) = eval_f64(&enc_f64, &q_f64);
+            enc_f64[i] = orig - eps;
+            let (lm, _) = eval_f64(&enc_f64, &q_f64);
+            enc_f64[i] = orig;
+            let num = (lp - lm) / (2.0 * eps);
+            assert!(
+                (f64::from(grad_encoded[i]) - num).abs() < 1e-5,
+                "encoded grad[{i}]: actual={} expected={num}",
+                grad_encoded[i]
+            );
         }
     }
 }
