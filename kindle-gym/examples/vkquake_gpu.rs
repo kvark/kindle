@@ -65,6 +65,160 @@ mod native {
         snapshot_at: Option<usize>,
     }
 
+    struct X11Input {
+        display: *mut libc::c_void,
+        x11_lib: *mut libc::c_void,
+        xtst_lib: *mut libc::c_void,
+        keycodes: [u32; 7],
+        fake_key:
+            unsafe extern "C" fn(*mut libc::c_void, u32, libc::c_int, libc::c_ulong) -> libc::c_int,
+        flush: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int,
+        close: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int,
+    }
+
+    impl X11Input {
+        fn open(display_name: &str, keys: &[&str; 7]) -> io::Result<Self> {
+            use std::ffi::{CStr, CString};
+            unsafe {
+                let load_sym =
+                    |lib: *mut libc::c_void, name: &CStr| -> io::Result<*mut libc::c_void> {
+                        let sym = libc::dlsym(lib, name.as_ptr());
+                        if sym.is_null() {
+                            Err(io::Error::other(format!("missing X11 symbol {name:?}")))
+                        } else {
+                            Ok(sym)
+                        }
+                    };
+                let x11_lib = libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_NOW);
+                let xtst_lib = libc::dlopen(c"libXtst.so.6".as_ptr(), libc::RTLD_NOW);
+                if x11_lib.is_null() || xtst_lib.is_null() {
+                    if !x11_lib.is_null() {
+                        libc::dlclose(x11_lib);
+                    }
+                    if !xtst_lib.is_null() {
+                        libc::dlclose(xtst_lib);
+                    }
+                    return Err(io::Error::other("libX11.so.6 / libXtst.so.6 unavailable"));
+                }
+                let open_display: unsafe extern "C" fn(*const libc::c_char) -> *mut libc::c_void =
+                    std::mem::transmute(load_sym(x11_lib, c"XOpenDisplay")?);
+                let str_to_keysym: unsafe extern "C" fn(*const libc::c_char) -> libc::c_ulong =
+                    std::mem::transmute(load_sym(x11_lib, c"XStringToKeysym")?);
+                let keysym_to_keycode: unsafe extern "C" fn(
+                    *mut libc::c_void,
+                    libc::c_ulong,
+                ) -> u8 = std::mem::transmute(load_sym(x11_lib, c"XKeysymToKeycode")?);
+                let default_root: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_ulong =
+                    std::mem::transmute(load_sym(x11_lib, c"XDefaultRootWindow")?);
+                let query_tree: unsafe extern "C" fn(
+                    *mut libc::c_void,
+                    libc::c_ulong,
+                    *mut libc::c_ulong,
+                    *mut libc::c_ulong,
+                    *mut *mut libc::c_ulong,
+                    *mut libc::c_uint,
+                ) -> libc::c_int = std::mem::transmute(load_sym(x11_lib, c"XQueryTree")?);
+                let set_focus: unsafe extern "C" fn(
+                    *mut libc::c_void,
+                    libc::c_ulong,
+                    libc::c_int,
+                    libc::c_ulong,
+                ) -> libc::c_int = std::mem::transmute(load_sym(x11_lib, c"XSetInputFocus")?);
+                let xfree: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int =
+                    std::mem::transmute(load_sym(x11_lib, c"XFree")?);
+                let flush: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int =
+                    std::mem::transmute(load_sym(x11_lib, c"XFlush")?);
+                let close: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int =
+                    std::mem::transmute(load_sym(x11_lib, c"XCloseDisplay")?);
+                let fake_key: unsafe extern "C" fn(
+                    *mut libc::c_void,
+                    u32,
+                    libc::c_int,
+                    libc::c_ulong,
+                ) -> libc::c_int = std::mem::transmute(load_sym(xtst_lib, c"XTestFakeKeyEvent")?);
+
+                let c_display =
+                    CString::new(display_name).map_err(|_| io::Error::other("invalid DISPLAY"))?;
+                let display = open_display(c_display.as_ptr());
+                if display.is_null() {
+                    libc::dlclose(xtst_lib);
+                    libc::dlclose(x11_lib);
+                    return Err(io::Error::other("XOpenDisplay failed"));
+                }
+                // Focus the game's top-level X11 window on the private Xvfb display.
+                let root = default_root(display);
+                let mut root_ret = 0;
+                let mut parent_ret = 0;
+                let mut children: *mut libc::c_ulong = std::ptr::null_mut();
+                let mut nchildren: libc::c_uint = 0;
+                if query_tree(
+                    display,
+                    root,
+                    &mut root_ret,
+                    &mut parent_ret,
+                    &mut children,
+                    &mut nchildren,
+                ) != 0
+                    && !children.is_null()
+                {
+                    if nchildren > 0 {
+                        let win = *children.add((nchildren - 1) as usize);
+                        set_focus(
+                            display, win, 1, /* RevertToParent */
+                            0, /* CurrentTime */
+                        );
+                        flush(display);
+                    }
+                    xfree(children.cast());
+                }
+                let mut keycodes = [0u32; 7];
+                for (slot, key) in keycodes.iter_mut().zip(keys.iter()) {
+                    let c_key = CString::new(*key).unwrap();
+                    let sym = str_to_keysym(c_key.as_ptr());
+                    let code = keysym_to_keycode(display, sym);
+                    if code == 0 {
+                        close(display);
+                        libc::dlclose(xtst_lib);
+                        libc::dlclose(x11_lib);
+                        return Err(io::Error::other(format!("unknown X11 key {key}")));
+                    }
+                    *slot = u32::from(code);
+                }
+                Ok(Self {
+                    display,
+                    x11_lib,
+                    xtst_lib,
+                    keycodes,
+                    fake_key,
+                    flush,
+                    close,
+                })
+            }
+        }
+
+        fn send_key(&self, index: usize, press: bool) {
+            unsafe {
+                (self.fake_key)(
+                    self.display,
+                    self.keycodes[index],
+                    libc::c_int::from(press),
+                    0,
+                );
+                (self.flush)(self.display);
+            }
+        }
+    }
+
+    impl Drop for X11Input {
+        fn drop(&mut self) {
+            unsafe {
+                (self.close)(self.display);
+                libc::dlclose(self.xtst_lib);
+                libc::dlclose(self.x11_lib);
+            }
+        }
+    }
+
     struct OwnedChild(Child);
     impl OwnedChild {
         fn spawn(command: &mut Command) -> io::Result<Self> {
@@ -223,29 +377,8 @@ mod native {
         let mut capture = unsafe {
             CaptureStream::connect(agent.gpu_context(), &socket, Duration::from_secs(30))?
         };
-        let xdo = |words: &[&str]| -> io::Result<()> {
-            let status = Command::new("xdotool")
-                .env("DISPLAY", &display_name)
-                .args(words)
-                .status()?;
-            if status.success() {
-                Ok(())
-            } else {
-                Err(io::Error::other("game input failed"))
-            }
-        };
-        // SDL creates the private X window before the first swapchain.
-        let window = Command::new("xdotool")
-            .env("DISPLAY", &display_name)
-            .args(["search", "--onlyvisible", "--class", "vkquake"])
-            .output()?;
-        let window = String::from_utf8(window.stdout)?
-            .lines()
-            .next()
-            .ok_or("missing game window")?
-            .to_owned();
-        xdo(&["windowfocus", &window])?;
         let keys = ["w", "s", "a", "d", "Left", "Right", "space"];
+        let x11_input = X11Input::open(&display_name, &keys)?;
         let started = Instant::now();
         let mut counts = [0u64; 7];
         let mut held: Option<usize> = None;
@@ -275,12 +408,10 @@ mod native {
             latencies_ms.push(policy_seconds * 1_000.0);
             counts[action] += 1;
             if held != Some(action) {
-                let mut words = Vec::new();
                 if let Some(previous) = held {
-                    words.extend(["keyup", "--delay", "0", keys[previous]]);
+                    x11_input.send_key(previous, false);
                 }
-                words.extend(["keydown", "--delay", "0", keys[action]]);
-                xdo(&words)?;
+                x11_input.send_key(action, true);
                 held = Some(action);
             }
             frame.finish(false)?;
@@ -303,6 +434,7 @@ mod native {
             )?;
         }
         drop(capture);
+        drop(x11_input);
         drop(game);
         drop(display);
         // The game may be killed before the layer's normal SHM destructor.

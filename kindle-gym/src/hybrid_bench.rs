@@ -110,14 +110,20 @@ impl MultiKeyAimGrid {
 
 /// Spatial pointer (`FactoredPointer(8, 8)`) + click-type (`Discrete(3)`).
 ///
-/// One of three distinct colored icons appears on an `8×8` tile grid each step.
-/// Clicking the exact `(y, x)` tile with the matching icon click type (`0..3`)
-/// awards `+1.0` and terminates the 1-step episode (random accuracy `1/192 ≈ 0.52%`).
+/// Multi-step interactive UI board (20 clicks per episode): one of three
+/// distinct colored icons appears on an `8×8` tile grid, and each click moves
+/// the visible white cursor ring to `(y, x)` (giving self-supervised CDP
+/// grounding between pointer coordinates and pixels, just like a real mouse
+/// cursor). Clicking the exact `(y, x)` tile with the matching click type
+/// (`0..3`) awards `+1.0` and spawns the next target (random accuracy `1/192 ≈ 0.52%`).
 pub struct SpatialClickMenu {
     rng: StdRng,
     target_y: usize,
     target_x: usize,
     icon_kind: usize,
+    last_click: Option<(usize, usize)>,
+    steps: usize,
+    episode_limit: usize,
 }
 
 impl SpatialClickMenu {
@@ -142,6 +148,9 @@ impl SpatialClickMenu {
             target_y: 0,
             target_x: 0,
             icon_kind: 0,
+            last_click: None,
+            steps: 0,
+            episode_limit: 20,
         };
         env.reset();
         env
@@ -151,10 +160,16 @@ impl SpatialClickMenu {
         (self.target_y, self.target_x, self.icon_kind)
     }
 
-    pub fn reset(&mut self) -> RgbFrame {
+    fn spawn_target(&mut self) {
         self.target_y = self.rng.random_range(0..Self::GRID);
         self.target_x = self.rng.random_range(0..Self::GRID);
         self.icon_kind = self.rng.random_range(0..Self::CLICK_TYPES);
+    }
+
+    pub fn reset(&mut self) -> RgbFrame {
+        self.last_click = None;
+        self.steps = 0;
+        self.spawn_target();
         self.render()
     }
 
@@ -168,14 +183,21 @@ impl SpatialClickMenu {
             panic!("SpatialClickMenu expects [FactoredPointer(8, 8), Discrete(3)]");
         };
         let hit = *y == self.target_y && *x == self.target_x && *click == self.icon_kind;
+        self.last_click = Some((*y, *x));
+        // Always spawn a fresh prompt after each click so the next observation
+        // cannot leak `hit` to the posterior and force reward prediction through
+        // `(state, action)` dynamics instead.
+        self.spawn_target();
+        self.steps += 1;
+        let truncated = self.steps >= self.episode_limit;
         Transition {
             frame: self.render(),
             reward: Reward {
                 extrinsic: f32::from(hit),
                 intrinsic: 0.0,
             },
-            terminated: true,
-            truncated: false,
+            terminated: false,
+            truncated,
         }
     }
 
@@ -205,6 +227,40 @@ impl SpatialClickMenu {
             cell - 3,
             color,
         );
+        if let Some((cy, cx)) = self.last_click {
+            fill_rect(
+                &mut pixels,
+                cx * cell,
+                cy * cell,
+                cell - 1,
+                1,
+                [245, 245, 245],
+            );
+            fill_rect(
+                &mut pixels,
+                cx * cell,
+                cy * cell + cell - 2,
+                cell - 1,
+                1,
+                [245, 245, 245],
+            );
+            fill_rect(
+                &mut pixels,
+                cx * cell,
+                cy * cell,
+                1,
+                cell - 1,
+                [245, 245, 245],
+            );
+            fill_rect(
+                &mut pixels,
+                cx * cell + cell - 2,
+                cy * cell,
+                1,
+                cell - 1,
+                [245, 245, 245],
+            );
+        }
         RgbFrame::new(FRAME_SIDE, FRAME_SIDE, pixels)
     }
 }

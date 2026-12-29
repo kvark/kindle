@@ -4079,6 +4079,113 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires GPU; verifies multi-head ActionSpec learns simultaneous optimal bins"]
+    fn tiny_hybrid_action_spec_learns_multi_head_bandit() {
+        use super::super::action::{ActionComponent, ActionSpec};
+
+        let spec = ActionSpec::new(vec![
+            ActionComponent::MultiBinary { count: 2 },
+            ActionComponent::Continuous { dims: 1, bins: 5 },
+            ActionComponent::FactoredPointer {
+                height: 2,
+                width: 2,
+            },
+        ]);
+        let mut config = DreamerConfig::tiny_with_action_spec(spec.clone());
+        config.batch_size = 8;
+        config.value_bins = 255;
+        config.learning_rate = 3e-3;
+        config.behavior_learning_rate = Some(3e-3);
+        config.learning_rate_warmup = 0;
+        config.actor_entropy = 1e-4;
+        config.actor_unimix = 0.01;
+        config.imagination_length = 1;
+        config.loss_scales.reconstruction = 0.0;
+        config.seed = 31337;
+        let gpu = Arc::new(crate::init_gpu_context().unwrap());
+        let mut core = DreamerCore::with_gpu(config, gpu);
+        let obs = || Observation::from_vec(vec![0.25; Observation::LEN]);
+        // Target action across all 5 heads: [1, 0, bin=4, y=1, x=0]
+        let target: [u16; 5] = [1, 0, 4, 1, 0];
+
+        // Collect 256 random-ish 1-step episodes with partial reward per matching head
+        // so the reward model and actor can credit every head independently.
+        for _ in 0..256 {
+            core.begin_episode(obs());
+            let act = core.act_multi(ActionMode::Sample, None);
+            let matches = act
+                .as_u16_slice()
+                .iter()
+                .zip(&target)
+                .filter(|(a, b)| a == b)
+                .count() as f32;
+            core.observe(
+                obs(),
+                Reward {
+                    extrinsic: matches / target.len() as f32,
+                    intrinsic: 0.0,
+                },
+                FrameFlags {
+                    is_last: true,
+                    is_terminal: true,
+                    ..FrameFlags::default()
+                },
+            );
+        }
+        for _ in 0..300 {
+            let report = core.learn().expect("replay learns");
+            assert!(report.world.total_loss.is_finite());
+            assert!(report.behavior.total_loss.is_finite());
+            // Keep collecting on-policy experience every update.
+            core.begin_episode(obs());
+            let act = core.act_multi(ActionMode::Sample, None);
+            let matches = act
+                .as_u16_slice()
+                .iter()
+                .zip(&target)
+                .filter(|(a, b)| a == b)
+                .count() as f32;
+            core.observe(
+                obs(),
+                Reward {
+                    extrinsic: matches / target.len() as f32,
+                    intrinsic: 0.0,
+                },
+                FrameFlags {
+                    is_last: true,
+                    is_terminal: true,
+                    ..FrameFlags::default()
+                },
+            );
+        }
+
+        let mut exact_hits = 0;
+        let mut head_matches = 0;
+        for _ in 0..100 {
+            core.begin_episode(obs());
+            let act = core.act_multi(ActionMode::Sample, None);
+            let slice = act.as_u16_slice();
+            if slice == target {
+                exact_hits += 1;
+            }
+            head_matches += slice.iter().zip(&target).filter(|(a, b)| a == b).count();
+            core.observe(
+                obs(),
+                Reward::default(),
+                FrameFlags {
+                    is_last: true,
+                    is_terminal: true,
+                    ..FrameFlags::default()
+                },
+            );
+        }
+        assert!(
+            exact_hits >= 80,
+            "multi-head ActionSpec failed to learn simultaneous optimal bins: exact={exact_hits}/100, heads={head_matches}/500"
+        );
+    }
+
+    #[test]
     #[ignore = "builds the full 12M baseline GPU sessions"]
     fn default_agent_sessions_build() {
         let agent = DreamerCore::new(DreamerConfig::new(4)).unwrap();

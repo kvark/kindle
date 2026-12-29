@@ -563,4 +563,155 @@ mod tests {
             assert!(!plan.dispatches.is_empty());
         }
     }
+
+    #[test]
+    #[ignore = "requires GPU; exact F64 forward and gradient parity for multi-head policy_loss"]
+    fn multi_head_policy_loss_matches_f64_forward_and_gradients() {
+        use super::super::action::{ActionComponent, ActionSpec};
+
+        let spec = ActionSpec::new(vec![
+            ActionComponent::MultiBinary { count: 2 },
+            ActionComponent::Continuous { dims: 1, bins: 5 },
+            ActionComponent::FactoredPointer {
+                height: 2,
+                width: 2,
+            },
+        ]);
+        let mut config = DreamerConfig::tiny_with_action_spec(spec.clone());
+        config.actor_unimix = 0.01;
+        config.actor_entropy = 0.003;
+        let rows = 8;
+        let total_dim = spec.vector_dim();
+        let mut graph = Graph::new();
+        let actor_logits = graph.parameter("actor_logits", &[rows, total_dim]);
+        let action_target = graph.input("action_target", &[rows, total_dim]);
+        let weight = graph.input("weight", &[rows, 1]);
+        let (policy, mean_entropy, weighted_entropy) = policy_loss(
+            &mut graph,
+            &config,
+            actor_logits,
+            action_target,
+            weight,
+            rows,
+            None,
+        );
+        graph.set_outputs(vec![policy, mean_entropy, weighted_entropy]);
+
+        let gpu = Arc::new(crate::init_gpu_context().unwrap());
+        let mut session = build_session(&graph, &gpu, Mode::Training, false);
+        let logits: Vec<f32> = (0..rows * total_dim)
+            .map(|i| ((i as f32 * 0.37).sin()) * 1.5)
+            .collect();
+        let mut targets = vec![0.0f32; rows * total_dim];
+        let weights: Vec<f32> = (0..rows).map(|r| 0.5 + 0.1 * r as f32).collect();
+        for r in 0..rows {
+            let adv = if r % 2 == 0 { 0.7 } else { -0.4 };
+            let mut offset = 0;
+            for (heads, classes) in spec.head_groups() {
+                for h in 0..heads {
+                    let chosen = (r + h + offset) % classes;
+                    targets[r * total_dim + offset + h * classes + chosen] = weights[r] * adv;
+                }
+                offset += heads * classes;
+            }
+        }
+        session.set_parameter("actor_logits", &logits);
+        session.set_input("action_target", &targets);
+        session.set_input("weight", &weights);
+        session.step();
+        session.wait();
+
+        let mut actual_policy = [0.0f32];
+        let mut actual_ent = [0.0f32];
+        let mut actual_went = [0.0f32];
+        let mut actual_grad = vec![0.0f32; rows * total_dim];
+        session.read_output_by_index(0, &mut actual_policy);
+        session.read_output_by_index(1, &mut actual_ent);
+        session.read_output_by_index(2, &mut actual_went);
+        session.read_param_grad("actor_logits", &mut actual_grad);
+
+        // Exact F64 reference + finite-difference gradient check
+        let eval_f64 = |l: &[f64]| -> (f64, f64, f64) {
+            let u = f64::from(config.actor_unimix);
+            let mut score_sum = 0.0;
+            let mut ent_sum = 0.0;
+            let mut went_sum = 0.0;
+            for (r, &w) in weights.iter().enumerate() {
+                let mut row_score = 0.0;
+                let mut row_ent = 0.0;
+                let mut offset = 0;
+                for (heads, classes) in spec.head_groups() {
+                    for h in 0..heads {
+                        let start = r * total_dim + offset + h * classes;
+                        let slice = &l[start..start + classes];
+                        let max_v = slice.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        let exps: Vec<f64> = slice.iter().map(|&v| (v - max_v).exp()).collect();
+                        let sum_e: f64 = exps.iter().sum();
+                        for c in 0..classes {
+                            let p = (1.0 - u) * (exps[c] / sum_e) + u / classes as f64;
+                            let lp = p.ln();
+                            row_score += f64::from(targets[start + c]) * lp;
+                            row_ent -= p * lp;
+                        }
+                    }
+                    offset += heads * classes;
+                }
+                score_sum += row_score;
+                ent_sum += row_ent;
+                went_sum += row_ent * f64::from(w);
+            }
+            let mean_score = score_sum / rows as f64;
+            let mean_ent = ent_sum / rows as f64;
+            let mean_went = went_sum / rows as f64;
+            let pol = -mean_score - f64::from(config.actor_entropy) * mean_went;
+            (pol, mean_ent, mean_went)
+        };
+
+        let mut logits_f64: Vec<f64> = logits.iter().map(|&v| f64::from(v)).collect();
+        let (exp_pol, exp_ent, exp_went) = eval_f64(&logits_f64);
+        eprintln!(
+            "policy: actual={} expected={exp_pol} diff={:e}",
+            actual_policy[0],
+            (f64::from(actual_policy[0]) - exp_pol).abs()
+        );
+        eprintln!(
+            "ent:    actual={} expected={exp_ent} diff={:e}",
+            actual_ent[0],
+            (f64::from(actual_ent[0]) - exp_ent).abs()
+        );
+        eprintln!(
+            "went:   actual={} expected={exp_went} diff={:e}",
+            actual_went[0],
+            (f64::from(actual_went[0]) - exp_went).abs()
+        );
+        let eps = 1e-6;
+        let mut max_grad_diff = 0.0f64;
+        let mut worst = (0, 0.0f64, 0.0f64);
+        for i in 0..logits_f64.len() {
+            let orig = logits_f64[i];
+            logits_f64[i] = orig + eps;
+            let (p_plus, _, _) = eval_f64(&logits_f64);
+            logits_f64[i] = orig - eps;
+            let (p_minus, _, _) = eval_f64(&logits_f64);
+            logits_f64[i] = orig;
+            let num_grad = (p_plus - p_minus) / (2.0 * eps);
+            let diff = (f64::from(actual_grad[i]) - num_grad).abs();
+            if diff > max_grad_diff {
+                max_grad_diff = diff;
+                worst = (i, f64::from(actual_grad[i]), num_grad);
+            }
+        }
+        eprintln!(
+            "grad max_diff={max_grad_diff:e} worst_idx={} (row={}, col={}) actual={} expected={}",
+            worst.0,
+            worst.0 / total_dim,
+            worst.0 % total_dim,
+            worst.1,
+            worst.2
+        );
+        assert!((f64::from(actual_policy[0]) - exp_pol).abs() < 1e-5);
+        assert!((f64::from(actual_ent[0]) - exp_ent).abs() < 1e-5);
+        assert!((f64::from(actual_went[0]) - exp_went).abs() < 1e-5);
+        assert!(max_grad_diff < 1e-5);
+    }
 }

@@ -1378,4 +1378,76 @@ mod tests {
         let posterior_plan = meganeura::compile::compile(&posterior);
         assert!(!posterior_plan.dispatches.is_empty());
     }
+
+    #[test]
+    #[ignore = "requires GPU; exact parity for multi-head sample_action_spec"]
+    fn multi_head_sample_action_spec_matches_cpu_reference() {
+        use super::super::action::{ActionComponent, ActionSpec};
+        use super::super::runtime::build_session;
+        use meganeura::Mode;
+        use std::sync::Arc;
+
+        let spec = ActionSpec::new(vec![
+            ActionComponent::MultiBinary { count: 2 },
+            ActionComponent::Continuous { dims: 1, bins: 5 },
+            ActionComponent::FactoredPointer {
+                height: 2,
+                width: 2,
+            },
+        ]);
+        let rows = 8;
+        let total_dim = spec.vector_dim();
+        let unimix = 0.01f32;
+        let mut graph = Graph::new();
+        let logits = graph.input("logits", &[rows, total_dim]);
+        let uniforms = graph.input("uniforms", &[rows, total_dim]);
+        let sampled = sample_action_spec(&mut graph, &spec, logits, uniforms, rows, unimix);
+        graph.set_outputs(vec![sampled]);
+
+        let gpu = Arc::new(crate::init_gpu_context().unwrap());
+        let mut session = build_session(&graph, &gpu, Mode::Inference, false);
+        let logits_data: Vec<f32> = (0..rows * total_dim)
+            .map(|i| ((i as f32 * 0.53).sin()) * 2.0)
+            .collect();
+        let uniforms_data: Vec<f32> = (0..rows * total_dim)
+            .map(|i| 0.05 + 0.9 * (((i * 37 + 11) % 97) as f32 / 96.0))
+            .collect();
+        session.set_input("logits", &logits_data);
+        session.set_input("uniforms", &uniforms_data);
+        session.step();
+        session.wait();
+        let actual = session.read_output(rows * total_dim);
+
+        let mut expected = vec![0.0f32; rows * total_dim];
+        for r in 0..rows {
+            let mut offset = 0;
+            for (heads, classes) in spec.head_groups() {
+                for h in 0..heads {
+                    let start = r * total_dim + offset + h * classes;
+                    let slice = &logits_data[start..start + classes];
+                    let max_v = slice.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let exps: Vec<f32> = slice.iter().map(|&v| (v - max_v).exp()).collect();
+                    let sum_e: f32 = exps.iter().sum();
+                    let mut best_c = 0;
+                    let mut best_score = f32::NEG_INFINITY;
+                    for c in 0..classes {
+                        let p = (1.0 - unimix) * (exps[c] / sum_e) + unimix / classes as f32;
+                        let u = uniforms_data[start + c];
+                        let gumbel = -(-u.ln()).ln();
+                        let score = p.ln() + gumbel;
+                        if score > best_score {
+                            best_score = score;
+                            best_c = c;
+                        }
+                    }
+                    expected[start + best_c] = 1.0;
+                }
+                offset += heads * classes;
+            }
+        }
+        assert_eq!(
+            actual, expected,
+            "GPU sample_action_spec diverged from CPU reference"
+        );
+    }
 }
