@@ -129,6 +129,7 @@ fn grouped_gru_update(
     gates: NodeId,
     batch: usize,
     blocks: usize,
+    multi_timescale: bool,
 ) -> NodeId {
     let deter_width = graph.node(deter).ty.shape[1];
     let block_deter = deter_width / blocks;
@@ -154,8 +155,23 @@ fn grouped_gru_update(
     let reset = graph.sigmoid(reset);
     let candidate = graph.mul(reset, candidate);
     let candidate = graph.tanh(candidate);
-    let minus_one = graph.constant(vec![-1.0; batch * deter_width], &[rows, block_deter]);
-    let update = graph.add(update, minus_one);
+    let update_bias = if multi_timescale && blocks > 1 {
+        // Chrono-spaced update gate biases from -1.0 (fast, ~2-step half-life)
+        // down to -4.5 (slow, ~63-step half-life) across RSSM blocks so cues
+        // survive horizons longer than truncated BPTT without extra parameters.
+        let mut bias = Vec::with_capacity(batch * deter_width);
+        for _ in 0..batch {
+            for b in 0..blocks {
+                let frac = b as f32 / (blocks - 1) as f32;
+                let value = -1.0 - 3.5 * frac;
+                bias.extend(std::iter::repeat_n(value, block_deter));
+            }
+        }
+        graph.constant(bias, &[rows, block_deter])
+    } else {
+        graph.constant(vec![-1.0; batch * deter_width], &[rows, block_deter])
+    };
+    let update = graph.add(update, update_bias);
     let update = graph.sigmoid(update);
     let updated = graph.mul(update, candidate);
     let ones = graph.constant(vec![1.0; batch * deter_width], &[rows, block_deter]);
@@ -340,6 +356,7 @@ pub(crate) struct RssmCore {
     stoch_width: usize,
     action_count: usize,
     blocks: usize,
+    multi_timescale: bool,
 }
 
 impl RssmCore {
@@ -391,6 +408,7 @@ impl RssmCore {
             stoch_width: size.stoch * size.classes,
             action_count: config.action_count,
             blocks: size.blocks,
+            multi_timescale: config.multi_timescale_gru,
         }
     }
 
@@ -424,7 +442,14 @@ impl RssmCore {
 
         // BlockLinear's [batch, block, reset/candidate/update, lane] layout
         // becomes a larger row axis, without copying individual block slices.
-        let result = grouped_gru_update(graph, deter, gates, batch, self.blocks);
+        let result = grouped_gru_update(
+            graph,
+            deter,
+            gates,
+            batch,
+            self.blocks,
+            self.multi_timescale,
+        );
         debug_assert_eq!(graph.node(result).ty.shape[1], self.deter);
         debug_assert_eq!(self.action_count, config_action_width(graph, action));
         result
@@ -595,8 +620,66 @@ impl SpatialAttentionPool {
     }
 }
 
+/// Shared per-token 1x1 channel projection `[batch, tokens, C] -> [batch, tokens * proj]`
+/// that keeps exact `(y, x)` spatial slots intact (zero global-average dilution
+/// of small objects) while bounding posterior width at higher resolutions.
+pub(crate) struct SpatialTokenProjector {
+    proj: LinearNorm,
+    tokens: usize,
+    in_channels: usize,
+    out_channels: usize,
+}
+
+impl SpatialTokenProjector {
+    pub(crate) fn new(
+        graph: &mut Graph,
+        prefix: &str,
+        tokens: usize,
+        in_channels: usize,
+        out_channels: usize,
+    ) -> Self {
+        Self {
+            proj: LinearNorm::new(graph, prefix, in_channels, out_channels),
+            tokens,
+            in_channels,
+            out_channels,
+        }
+    }
+
+    pub(crate) fn output_dim(&self) -> usize {
+        self.tokens * self.out_channels
+    }
+
+    pub(crate) fn forward(&self, graph: &mut Graph, encoded: NodeId, batch: usize) -> NodeId {
+        let flat = graph.reshape(encoded, &[batch * self.tokens, self.in_channels]);
+        let projected = self.proj.forward(graph, flat);
+        graph.reshape(projected, &[batch, self.output_dim()])
+    }
+}
+
+pub(crate) enum SpatialReducer {
+    Attention(SpatialAttentionPool),
+    TokenProjector(SpatialTokenProjector),
+}
+
+impl SpatialReducer {
+    fn output_dim(&self) -> usize {
+        match self {
+            Self::Attention(pool) => pool.output_dim(),
+            Self::TokenProjector(proj) => proj.output_dim(),
+        }
+    }
+
+    fn forward(&self, graph: &mut Graph, encoded: NodeId, batch: usize) -> NodeId {
+        match self {
+            Self::Attention(pool) => pool.forward(graph, encoded, batch),
+            Self::TokenProjector(proj) => proj.forward(graph, encoded, batch),
+        }
+    }
+}
+
 pub(crate) struct Posterior {
-    pool: Option<SpatialAttentionPool>,
+    reducer: Option<SpatialReducer>,
     hidden: LinearNorm,
     output: nn::Linear,
     encoded_dim: usize,
@@ -608,25 +691,35 @@ pub(crate) struct Posterior {
 impl Posterior {
     pub(crate) fn new(graph: &mut Graph, config: &DreamerConfig, encoded_dim: usize) -> Self {
         let size = config.network();
-        let pool = if config.observation_kind.is_rgb()
-            && let Some(queries) = config.rgb_attention_pool_queries
-        {
-            Some(SpatialAttentionPool::new(
-                graph,
-                "world.representation.posterior.pool",
-                config.rgb_spatial_tokens(),
-                queries,
-                config.rgb_encoded_channels(),
-            ))
+        let reducer = if config.observation_kind.is_rgb() {
+            if let Some(queries) = config.rgb_attention_pool_queries {
+                Some(SpatialReducer::Attention(SpatialAttentionPool::new(
+                    graph,
+                    "world.representation.posterior.pool",
+                    config.rgb_spatial_tokens(),
+                    queries,
+                    config.rgb_encoded_channels(),
+                )))
+            } else {
+                config.rgb_token_proj_channels.map(|proj| {
+                    SpatialReducer::TokenProjector(SpatialTokenProjector::new(
+                        graph,
+                        "world.representation.posterior.token_proj",
+                        config.rgb_spatial_tokens(),
+                        config.rgb_encoded_channels(),
+                        proj,
+                    ))
+                })
+            }
         } else {
             None
         };
-        let posterior_in_dim = pool
+        let posterior_in_dim = reducer
             .as_ref()
-            .map_or(encoded_dim, SpatialAttentionPool::output_dim);
+            .map_or(encoded_dim, SpatialReducer::output_dim);
         debug_assert_eq!(posterior_in_dim, config.posterior_encoded_dim());
         Self {
-            pool,
+            reducer,
             hidden: LinearNorm::new(
                 graph,
                 "world.representation.posterior.obs0",
@@ -653,8 +746,8 @@ impl Posterior {
         encoded: NodeId,
         batch: usize,
     ) -> NodeId {
-        let pooled = match &self.pool {
-            Some(pool) => pool.forward(graph, encoded, batch),
+        let pooled = match &self.reducer {
+            Some(reducer) => reducer.forward(graph, encoded, batch),
             None => encoded,
         };
         let value = concat_columns(graph, deter, pooled, batch, self.deter, self.encoded_dim);
@@ -1314,6 +1407,40 @@ mod block_matmul_tests {
         let observe = crate::dreamer::world::build_observe_graph(&config, 1);
         let observe_plan = meganeura::compile::compile(&observe);
         assert!(!observe_plan.dispatches.is_empty());
+    }
+
+    #[test]
+    fn rgb128_token_projector_bounds_posterior_width_and_compiles() {
+        let mut config = DreamerConfig::tiny(4);
+        config.observation_kind = ObservationKind::rgb(128);
+        config.replay_compact_rgb = true;
+        config.loss_scales.reconstruction = 0.0;
+        config.loss_scales.future_prediction = 500.0;
+        config.cdp_centered = true;
+        config.cdp_spatial = true;
+        config.cdp_target_ema_rate = Some(0.002);
+        config.rgb_token_proj_channels = Some(32);
+        config.multi_timescale_gru = true;
+        config.validate();
+
+        assert_eq!(config.rgb_spatial_tokens(), 64);
+        assert_eq!(config.posterior_encoded_dim(), 64 * 32);
+        let graph =
+            crate::dreamer::world::build_training_graph(&config, config.world_backprop_length);
+        let obs0 = graph
+            .nodes()
+            .iter()
+            .find_map(|n| match &n.op {
+                Op::Parameter { name } if name == "world.representation.posterior.obs0.weight" => {
+                    Some(n.ty.shape.as_slice())
+                }
+                _ => None,
+            })
+            .expect("posterior obs0 weight");
+        let size = config.network();
+        assert_eq!(obs0, [size.deter + 64 * 32, size.hidden]);
+        let (plan, _) = meganeura::compile_training_graph(&graph);
+        assert!(!plan.dispatches.is_empty());
     }
 
     #[test]

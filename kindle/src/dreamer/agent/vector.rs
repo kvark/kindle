@@ -332,7 +332,7 @@ impl VectorCore {
                 let previous_action = stream.pending_action.take();
                 stream.active = true;
                 stream.needs_reset = flags.is_last;
-                if !flags.is_first {
+                if !flags.is_first && !flags.is_demo {
                     self.learner.environment_step += 1;
                     self.learner.train_scheduler.observe(
                         config.train_ratio / (config.batch_size * config.batch_length) as f32,
@@ -931,10 +931,27 @@ impl VectorDreamerAgent {
     }
 
     pub(super) fn begin_refs(&mut self, frames: &[(usize, &RgbFrame)]) {
-        let flags = FrameFlags {
-            is_first: true,
-            ..Default::default()
-        };
+        self.begin_refs_with_flags(
+            frames,
+            FrameFlags {
+                is_first: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    pub(super) fn begin_demo_refs(&mut self, frames: &[(usize, &RgbFrame)]) {
+        self.begin_refs_with_flags(
+            frames,
+            FrameFlags {
+                is_first: true,
+                is_demo: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    fn begin_refs_with_flags(&mut self, frames: &[(usize, &RgbFrame)], flags: FrameFlags) {
         self.core
             .check_arrivals(frames.iter().map(|(id, _)| (*id, flags, Reward::default())));
         self.perception.ingest(
@@ -1026,6 +1043,46 @@ impl VectorDreamerAgent {
                 .iter()
                 .map(|(id, t)| (*id, t.flags(), t.reward))
                 .collect::<Vec<_>>(),
+        )
+    }
+
+    pub(super) fn observe_demo_refs(
+        &mut self,
+        transitions: &[(usize, &ActionIndices, &Transition)],
+    ) -> Vec<Reward> {
+        let spec = self.core.learner.config.action_spec();
+        for &(id, action, _) in transitions {
+            assert!(
+                spec.validate_indices(action.as_u16_slice()),
+                "demo action indices do not match action_spec"
+            );
+            let stream = &mut self.core.streams[id];
+            assert!(
+                stream.active && !stream.needs_reset,
+                "begin_demo_episode must precede observe_demo_multi"
+            );
+            assert!(
+                stream.pending_action.is_none(),
+                "cannot replace a pending policy action"
+            );
+            stream.pending_action = Some(action.clone());
+        }
+        let arrivals: Vec<_> = transitions
+            .iter()
+            .map(|&(id, _, t)| {
+                let mut flags = t.flags();
+                flags.is_demo = true;
+                (id, flags, t.reward)
+            })
+            .collect();
+        self.core.check_arrivals(arrivals.iter().copied());
+        self.perception.ingest(
+            &mut self.core,
+            &transitions
+                .iter()
+                .map(|&(id, _, t)| (id, &t.frame))
+                .collect::<Vec<_>>(),
+            &arrivals,
         )
     }
 

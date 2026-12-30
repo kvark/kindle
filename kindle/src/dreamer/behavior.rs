@@ -186,6 +186,58 @@ pub(crate) fn action_cross_entropy(
     graph.neg(loss)
 }
 
+/// Weighted multi-head cross-entropy for auxiliary demonstration behavior cloning.
+pub(crate) fn multi_head_bc_loss(
+    graph: &mut Graph,
+    config: &DreamerConfig,
+    actor_logits: NodeId,
+    action_target: NodeId,
+    weight: NodeId,
+    rows: usize,
+) -> NodeId {
+    let spec = config.action_spec();
+    if let Some(classes) = spec.is_single_discrete() {
+        let log_probs =
+            mixed_log_probabilities(graph, actor_logits, rows, classes, config.actor_unimix);
+        let terms = graph.mul(action_target, log_probs);
+        let per_row = graph.sum_inner(terms);
+        let per_row = graph.neg(per_row);
+        let weighted = graph.mul(per_row, weight);
+        return graph.mean_all(weighted);
+    }
+    let total_dim = spec.vector_dim();
+    let mut row_nll = Vec::with_capacity(spec.components().len());
+    let mut col_offset = 0;
+    for (heads, classes) in spec.head_groups() {
+        let width = heads * classes;
+        let group_logits = slice_columns(graph, actor_logits, rows, total_dim, col_offset, width);
+        let group_logits = graph.reshape(group_logits, &[rows * heads, classes]);
+        let log_probs = mixed_log_probabilities(
+            graph,
+            group_logits,
+            rows * heads,
+            classes,
+            config.actor_unimix,
+        );
+        let group_target = slice_columns(graph, action_target, rows, total_dim, col_offset, width);
+        let group_target = graph.reshape(group_target, &[rows * heads, classes]);
+        let terms = graph.mul(group_target, log_probs);
+        let head_sum = graph.sum_inner(terms);
+        let head_nll = graph.neg(head_sum);
+        let head_nll = graph.reshape(head_nll, &[rows, heads]);
+        let group_nll = if heads == 1 {
+            head_nll
+        } else {
+            graph.sum_inner(head_nll)
+        };
+        row_nll.push(group_nll);
+        col_offset += width;
+    }
+    let total_row_nll = sum(graph, &row_nll);
+    let weighted = graph.mul(total_row_nll, weight);
+    graph.mean_all(weighted)
+}
+
 /// Joint actor/value update over imagined states plus D3's replay-value loss.
 pub fn build_training_graph(
     config: &DreamerConfig,
@@ -242,7 +294,22 @@ pub fn build_training_graph(
     let weighted_policy = scale(&mut graph, policy, scales.policy);
     let weighted_value = scale(&mut graph, value, scales.value);
     let weighted_replay = scale(&mut graph, replay_value, scales.replay_value);
-    let losses = [weighted_policy, weighted_value, weighted_replay];
+    let mut losses = vec![weighted_policy, weighted_value, weighted_replay];
+    if config.demo_bc_scale > 0.0 {
+        let replay_action_target =
+            graph.input("replay_action_target", &[replay_rows, config.action_count]);
+        let replay_bc_weight = graph.input("replay_bc_weight", &[replay_rows, 1]);
+        let replay_actor_logits = model.actor.forward(&mut graph, replay_feature);
+        let bc_loss = multi_head_bc_loss(
+            &mut graph,
+            config,
+            replay_actor_logits,
+            replay_action_target,
+            replay_bc_weight,
+            replay_rows,
+        );
+        losses.push(bc_loss);
+    }
     let total = sum(&mut graph, &losses);
     let outputs = vec![
         total,

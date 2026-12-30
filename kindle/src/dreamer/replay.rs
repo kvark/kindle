@@ -32,6 +32,10 @@ pub struct FrameFlags {
     pub is_last: bool,
     /// This frame is a true terminal and must not bootstrap.
     pub is_terminal: bool,
+    /// Recorded demonstration transition (eligible for pinned demo replay and
+    /// optional decaying BC warmstart).
+    #[serde(default)]
+    pub is_demo: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -72,6 +76,8 @@ impl ReplayFrame {
 pub struct SequenceReplay {
     capacity: usize,
     streams: Vec<ReplayStream>,
+    demo_stream: ReplayStream,
+    pinned_device_slots: usize,
     arrival_order: VecDeque<usize>,
     fresh_starts: VecDeque<(usize, u64)>,
     device: Option<DeviceReplay>,
@@ -127,6 +133,8 @@ impl SequenceReplay {
         Self {
             capacity,
             streams: (0..streams).map(|_| ReplayStream::default()).collect(),
+            demo_stream: ReplayStream::default(),
+            pinned_device_slots: 0,
             arrival_order: VecDeque::with_capacity(capacity.min(65_536)),
             fresh_starts: VecDeque::new(),
             device: None,
@@ -135,7 +143,11 @@ impl SequenceReplay {
     }
 
     pub fn len(&self) -> usize {
-        self.arrival_order.len()
+        self.arrival_order.len() + self.demo_stream.frames.len()
+    }
+
+    pub fn demo_len(&self) -> usize {
+        self.demo_stream.frames.len()
     }
 
     /// Number of complete context-plus-training sequences currently eligible
@@ -145,6 +157,7 @@ impl SequenceReplay {
         let required = config.replay_context + config.batch_length;
         self.streams
             .iter()
+            .chain(std::iter::once(&self.demo_stream))
             .map(|stream| stream.frames.len().saturating_sub(required - 1))
             .sum()
     }
@@ -198,18 +211,37 @@ impl SequenceReplay {
         config: &DreamerConfig,
     ) {
         assert!(arrivals.len() <= self.capacity);
-        let slots: Vec<_> = arrivals
-            .iter()
-            .enumerate()
-            .map(|(i, a)| (a.0, (self.next_device_slot + i) % self.capacity))
-            .collect();
+        let max_pinned = self.capacity / 4;
+        let mut slots = Vec::with_capacity(arrivals.len());
+        let mut pin_flags = Vec::with_capacity(arrivals.len());
+        for a in arrivals {
+            let can_pin = a.3.is_demo
+                && self.arrival_order.is_empty()
+                && self.pinned_device_slots < max_pinned;
+            let slot = self.next_device_slot;
+            slots.push((a.0, slot));
+            pin_flags.push(can_pin);
+            if can_pin {
+                self.pinned_device_slots += 1;
+                self.next_device_slot = self.pinned_device_slots;
+            } else {
+                let ring_start = self.pinned_device_slots;
+                let ring_len = self.capacity - ring_start;
+                assert!(ring_len > 1, "online replay ring has no remaining capacity");
+                let rel = self.next_device_slot.saturating_sub(ring_start);
+                self.next_device_slot = ring_start + (rel + 1) % ring_len;
+            }
+        }
         self.device
             .as_mut()
             .expect("device replay enabled")
             .store(session, &slots);
-        for ((stream, previous_action, reward, flags), &(_, slot)) in arrivals.iter().zip(&slots) {
+        for (((stream, previous_action, reward, flags), &(_, slot)), pin) in
+            arrivals.iter().zip(&slots).zip(pin_flags)
+        {
+            let target_stream = if pin { self.streams.len() } else { *stream };
             self.push_stored(
-                *stream,
+                target_stream,
                 StoredFrame {
                     values: FrameValues::Device {
                         slot,
@@ -222,12 +254,26 @@ impl SequenceReplay {
                 config,
             );
         }
-        self.next_device_slot = (self.next_device_slot + arrivals.len()) % self.capacity;
     }
 
     fn push_stored(&mut self, stream: usize, frame: StoredFrame, config: &DreamerConfig) {
+        let demo_idx = self.streams.len();
+        let is_pinned_demo = stream == demo_idx || (frame.flags.is_demo && self.device.is_none());
+        if is_pinned_demo {
+            let history = &mut self.demo_stream;
+            history.frames.push_back(frame);
+            history.total_frames = history
+                .total_frames
+                .checked_add(1)
+                .expect("demo replay frame index overflowed");
+            return;
+        }
         assert!(stream < self.streams.len());
-        if self.len() == self.capacity {
+        let online_capacity = self
+            .capacity
+            .saturating_sub(self.pinned_device_slots)
+            .max(2);
+        if self.arrival_order.len() == online_capacity {
             let oldest = self.arrival_order.pop_front().unwrap();
             self.streams[oldest].frames.pop_front();
         }
@@ -266,12 +312,24 @@ impl SequenceReplay {
             .iter()
             .map(|stream| stream.frames.len().saturating_sub(required - 1))
             .collect();
-        let valid_count: usize = counts.iter().sum();
-        if valid_count == 0 {
+        let online_valid: usize = counts.iter().sum();
+        let demo_valid = self.demo_stream.frames.len().saturating_sub(required - 1);
+        if online_valid == 0 && demo_valid == 0 {
             return None;
         }
         let size = config.network();
         let batch = config.batch_size;
+        let demo_rows = if demo_valid == 0 {
+            0
+        } else if online_valid == 0 {
+            batch
+        } else if config.demo_replay_fraction > 0.0 {
+            ((batch as f32 * config.demo_replay_fraction).round() as usize)
+                .clamp(1, batch.saturating_sub(1).max(1))
+        } else {
+            0
+        };
+        let demo_stream_id = self.streams.len();
         let prefix_length = config.replay_context - 1;
         let length = prefix_length + config.batch_length;
         let mut initial_deter = vec![0.0; batch * size.deter];
@@ -290,40 +348,48 @@ impl SequenceReplay {
         let mut device_copies = Vec::new();
 
         for row in 0..batch {
-            let fresh = loop {
-                match self.fresh_starts.pop_front() {
-                    Some((stream, start)) if start >= self.streams[stream].oldest_frame() => {
-                        break Some((
-                            stream,
-                            (start - self.streams[stream].oldest_frame()) as usize,
-                        ));
+            let (stream, start) = if row < demo_rows {
+                (demo_stream_id, rng.random_range(0..demo_valid))
+            } else {
+                let fresh = loop {
+                    match self.fresh_starts.pop_front() {
+                        Some((stream, start)) if start >= self.streams[stream].oldest_frame() => {
+                            break Some((
+                                stream,
+                                (start - self.streams[stream].oldest_frame()) as usize,
+                            ));
+                        }
+                        Some(_) => continue,
+                        None => break None,
                     }
-                    Some(_) => continue,
-                    None => break None,
+                };
+                if let Some(fresh) = fresh {
+                    fresh
+                } else {
+                    let mut start = rng.random_range(0..online_valid);
+                    let stream = counts
+                        .iter()
+                        .position(|&count| {
+                            if start < count {
+                                true
+                            } else {
+                                start -= count;
+                                false
+                            }
+                        })
+                        .unwrap();
+                    (stream, start)
                 }
             };
-            let (stream, start) = if let Some(fresh) = fresh {
-                fresh
+            let frames = if stream == demo_stream_id {
+                &self.demo_stream.frames
             } else {
-                let mut start = rng.random_range(0..valid_count);
-                let stream = counts
-                    .iter()
-                    .position(|&count| {
-                        if start < count {
-                            true
-                        } else {
-                            start -= count;
-                            false
-                        }
-                    })
-                    .unwrap();
-                (stream, start)
+                &self.streams[stream].frames
             };
             assert!(
-                start + required <= self.streams[stream].frames.len(),
+                start + required <= frames.len(),
                 "fresh replay start is invalid"
             );
-            let frames = &self.streams[stream].frames;
             let context = &frames[start];
             let stoch_width = size.stoch * size.classes;
             let deter_target = &mut initial_deter[row * size.deter..(row + 1) * size.deter];
@@ -471,7 +537,11 @@ impl SequenceReplay {
             );
             for row in 0..config.batch_size {
                 let (stream, index) = batch.frame_indices[time][row];
-                let frame = &mut self.streams[stream].frames[index];
+                let frame = if stream == self.streams.len() {
+                    &mut self.demo_stream.frames[index]
+                } else {
+                    &mut self.streams[stream].frames[index]
+                };
                 let width = size.stoch * size.classes;
                 let next_deter = &deter[time][row * size.deter..(row + 1) * size.deter];
                 let next_stoch = &stoch[time][row * width..(row + 1) * width];
@@ -1022,5 +1092,56 @@ mod tests {
                 assert_eq!(ones, spec.head_count());
             }
         }
+    }
+
+    #[test]
+    fn demo_frames_are_pinned_across_online_eviction_and_mixed_into_batches() {
+        let mut config = DreamerConfig::tiny(3);
+        config.batch_size = 4;
+        config.demo_replay_fraction = 0.25;
+        let size = config.network();
+        let mut replay = SequenceReplay::new(32);
+        for i in 0..10 {
+            replay.push(
+                ReplayFrame {
+                    observation: Observation::from_vec(vec![1.0; config.observation_dim()]),
+                    previous_action: (i > 0).then(|| ActionIndices::single(i % 3)),
+                    reward: Reward::default(),
+                    flags: FrameFlags {
+                        is_first: i == 0,
+                        is_demo: true,
+                        ..FrameFlags::default()
+                    },
+                    deter: vec![0.0; size.deter].into_boxed_slice(),
+                    stoch: vec![0.0; size.stoch * size.classes].into_boxed_slice(),
+                },
+                &config,
+            );
+        }
+        assert_eq!(replay.demo_len(), 10);
+        // Push 100 online frames (> capacity 32): pinned demo frames must survive.
+        for i in 0..100 {
+            replay.push(
+                ReplayFrame {
+                    observation: Observation::from_vec(vec![0.0; config.observation_dim()]),
+                    previous_action: (i > 0).then(|| ActionIndices::single(0)),
+                    reward: Reward::default(),
+                    flags: FrameFlags {
+                        is_first: i == 0,
+                        ..FrameFlags::default()
+                    },
+                    deter: vec![0.0; size.deter].into_boxed_slice(),
+                    stoch: vec![0.0; size.stoch * size.classes].into_boxed_slice(),
+                },
+                &config,
+            );
+        }
+        assert_eq!(replay.demo_len(), 10);
+        let mut rng = StdRng::seed_from_u64(42);
+        let batch = replay.sample(&config, &mut rng).expect("mixed batch");
+        let demo_rows = (0..config.batch_size)
+            .filter(|&row| batch.flags[0][row].is_demo)
+            .count();
+        assert_eq!(demo_rows, 1, "expected 25% of batch_size=4 to be demo rows");
     }
 }

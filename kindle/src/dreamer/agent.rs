@@ -213,6 +213,8 @@ struct BehaviorTrainingBatch {
     replay_weight: Vec<f32>,
     replay_value_target: Vec<f32>,
     replay_slow_target: Vec<f32>,
+    replay_action_target: Vec<f32>,
+    replay_bc_weight: Vec<f32>,
     imagined_reward_mean: f32,
     imagined_intrinsic_reward_mean: f32,
     replay_intrinsic_reward_mean: f32,
@@ -582,6 +584,10 @@ impl DreamerCore {
 
     pub fn replay_len(&self) -> usize {
         self.replay.len()
+    }
+
+    pub fn demo_replay_len(&self) -> usize {
+        self.replay.demo_len()
     }
 
     pub fn learner_step(&self) -> u64 {
@@ -1029,6 +1035,7 @@ impl DreamerCore {
                     is_first: true,
                     is_last: false,
                     is_terminal: false,
+                    is_demo: false,
                 },
                 deter: self.deter.clone().into_boxed_slice(),
                 stoch: self.stoch.clone().into_boxed_slice(),
@@ -1612,6 +1619,33 @@ impl DreamerCore {
                                 row_slice(values, start, microbatch_rows, width),
                             );
                         }
+                        if self.config.demo_bc_scale > 0.0 {
+                            let mut bc_target =
+                                vec![0.0; microbatch_rows * self.config.action_count];
+                            let mut bc_weight = vec![0.0; microbatch_rows];
+                            if time + 1 < self.config.batch_length {
+                                let replay_row = time * rows + first_row;
+                                let dim = self.config.action_count;
+                                bc_target.copy_from_slice(
+                                    &behavior.replay_action_target
+                                        [replay_row * dim..(replay_row + microbatch_rows) * dim],
+                                );
+                                let denom = self.config.batch_length as f32
+                                    / (self.config.batch_length - 1) as f32;
+                                for (dst, &src) in bc_weight.iter_mut().zip(
+                                    &behavior.replay_bc_weight
+                                        [replay_row..replay_row + microbatch_rows],
+                                ) {
+                                    *dst = src * denom;
+                                }
+                            }
+                            self.world_train.set_input(
+                                &format!("replay_action_target_{local_time}"),
+                                &bc_target,
+                            );
+                            self.world_train
+                                .set_input(&format!("replay_bc_weight_{local_time}"), &bc_weight);
+                        }
                     }
                 }
 
@@ -2038,6 +2072,17 @@ impl DreamerCore {
         let mut replay_weight = vec![0.0; replay_rows];
         let mut replay_value_target = vec![0.0; replay_rows * self.config.value_bins];
         let mut replay_slow_target = vec![0.0; replay_rows * self.config.value_bins];
+        let bc_scale = self.config.demo_bc_weight(self.learner_step);
+        let mut replay_action_target = if self.config.demo_bc_scale > 0.0 {
+            vec![0.0; replay_rows * action_dim]
+        } else {
+            Vec::new()
+        };
+        let mut replay_bc_weight = if self.config.demo_bc_scale > 0.0 {
+            vec![0.0; replay_rows]
+        } else {
+            Vec::new()
+        };
         let bootstrap_values = &returns[0];
         for batch_row in 0..self.config.batch_size {
             let last = (0..self.config.batch_length)
@@ -2091,6 +2136,20 @@ impl DreamerCore {
                     &mut replay_slow_target
                         [row * self.config.value_bins..(row + 1) * self.config.value_bins],
                 );
+                if self.config.demo_bc_scale > 0.0 {
+                    let next_flags = batch.flags[time + 1][batch_row];
+                    if next_flags.is_demo
+                        && !batch.flags[time][batch_row].is_last
+                        && !next_flags.is_first
+                    {
+                        replay_action_target[row * action_dim..(row + 1) * action_dim]
+                            .copy_from_slice(
+                                &batch.previous_actions[time + 1]
+                                    [batch_row * action_dim..(batch_row + 1) * action_dim],
+                            );
+                        replay_bc_weight[row] = bc_scale;
+                    }
+                }
             }
         }
 
@@ -2103,6 +2162,8 @@ impl DreamerCore {
             replay_weight,
             replay_value_target,
             replay_slow_target,
+            replay_action_target,
+            replay_bc_weight,
             imagined_reward_mean: mean_nested(&rewards[1..]),
             imagined_intrinsic_reward_mean,
             replay_intrinsic_reward_mean,
@@ -2150,6 +2211,12 @@ impl DreamerCore {
             .set_input("replay_value_target", &batch.replay_value_target);
         self.behavior_train
             .set_input("replay_slow_target", &batch.replay_slow_target);
+        if self.config.demo_bc_scale > 0.0 {
+            self.behavior_train
+                .set_input("replay_action_target", &batch.replay_action_target);
+            self.behavior_train
+                .set_input("replay_bc_weight", &batch.replay_bc_weight);
+        }
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:behavior_inputs_ready");
         // Freeze actor parameters, not their gradients. Letting LaProp track
@@ -2341,6 +2408,11 @@ impl DreamerAgent {
     pub fn begin_episode(&mut self, frame: &RgbFrame) {
         self.inner.begin_refs(&[(0, frame)]);
     }
+    /// Begin a pinned demonstration episode (preserved in demo replay and
+    /// eligible for optional decaying BC warmstart).
+    pub fn begin_demo_episode(&mut self, frame: &RgbFrame) {
+        self.inner.begin_demo_refs(&[(0, frame)]);
+    }
     pub fn act(&mut self, mode: ActionMode, action_mask: Option<&[bool]>) -> usize {
         self.inner.core.act_inner(mode, None, action_mask)[0]
     }
@@ -2351,6 +2423,15 @@ impl DreamerAgent {
     }
     pub fn observe(&mut self, transition: &Transition) -> Reward {
         self.inner.observe_refs(&[(0, transition)])[0]
+    }
+    /// Observe a recorded off-policy demonstration transition (multi-head action)
+    /// into pinned demo replay without executing the live policy.
+    pub fn observe_demo_multi(
+        &mut self,
+        action: &ActionIndices,
+        transition: &Transition,
+    ) -> Reward {
+        self.inner.observe_demo_refs(&[(0, action, transition)])[0]
     }
     pub fn gpu_context(&self) -> Arc<blade_graphics::Context> {
         self.inner.gpu_context()
@@ -3961,6 +4042,7 @@ mod tests {
                         is_first: true,
                         is_last: true,
                         is_terminal: true,
+                        is_demo: false,
                     },
                     deter: vec![0.0; size.deter].into_boxed_slice(),
                     stoch: vec![0.0; size.stoch * size.classes].into_boxed_slice(),

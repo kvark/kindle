@@ -21,7 +21,7 @@ fn tiny_grouped_rssm_layout_matches_scalar_outputs_and_gradients() {
         let shared = graph.parameter("shared", &[batch, shared_width]);
         let gates = graph.parameter("gates", &[batch, 3 * width]);
         let grouped = grouped_rssm_input(&mut graph, deter, shared, batch, blocks);
-        let updated = grouped_gru_update(&mut graph, deter, gates, batch, blocks);
+        let updated = grouped_gru_update(&mut graph, deter, gates, batch, blocks, false);
         let squared = graph.mul(grouped, grouped);
         let input_loss = graph.mean_all(squared);
         let squared = graph.mul(updated, updated);

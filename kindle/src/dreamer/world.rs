@@ -491,6 +491,13 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
                 target("initial_slow_target", config.value_bins),
             )
         });
+        let demo_bc_targets =
+            (config.actor_critic_gradient && config.demo_bc_scale > 0.0).then(|| {
+                (
+                    target("replay_action_target", config.action_count),
+                    target("replay_bc_weight", 1),
+                )
+            });
         let reward_weight = graph.constant(vec![1.0; rows], &[rows, 1]);
 
         if let Some(predictor) = &model.future_predictor {
@@ -596,6 +603,14 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
                 rows,
                 negative_entropy,
             );
+            let policy = if let Some((bc_target, bc_weight)) = demo_bc_targets {
+                let bc = behavior::multi_head_bc_loss(
+                    &mut graph, config, logits, bc_target, bc_weight, rows,
+                );
+                graph.add(policy, bc)
+            } else {
+                policy
+            };
             let value = model.replay_value.forward_frozen(&mut graph, state);
             initial_policy_losses.push(policy);
             initial_value_losses.push(behavior::value_loss(

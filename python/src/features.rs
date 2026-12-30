@@ -101,6 +101,7 @@ impl PyFeatureCore {
                 is_first: false,
                 is_last: terminated || truncated,
                 is_terminal: terminated,
+                is_demo: false,
             },
         );
         Ok(())
@@ -257,6 +258,7 @@ impl PyFeatureVectorAgent {
                         is_first: false,
                         is_last: terminated[row] || truncated[row],
                         is_terminal: terminated[row],
+                        is_demo: false,
                     },
                     Reward {
                         extrinsic: rewards[row],

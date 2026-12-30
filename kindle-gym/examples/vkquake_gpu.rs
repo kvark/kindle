@@ -591,6 +591,7 @@ mod native {
                 is_first: need_first,
                 is_last,
                 is_terminal: died && !need_first,
+                is_demo: false,
             };
             let acting = Instant::now();
             agent.observe_gpu(

@@ -106,6 +106,19 @@ impl MultiKeyAimGrid {
         draw_cross(&mut pixels, self.reticle, 4, [245, 245, 245]);
         RgbFrame::new(FRAME_SIDE, FRAME_SIDE, pixels)
     }
+
+    /// Reference demonstrator action moving player and reticle simultaneously
+    /// toward the target (for safe demonstration warmstart tests).
+    pub fn oracle_action(&self, spec: &ActionSpec) -> ActionIndices {
+        let dx_p = self.target.0 - self.player.0;
+        let dy_p = self.target.1 - self.player.1;
+        let keys = vec![dy_p < -0.04, dy_p > 0.04, dx_p < -0.04, dx_p > 0.04];
+        let aim = vec![
+            ((self.target.0 - self.reticle.0) / 0.20).clamp(-1.0, 1.0),
+            ((self.target.1 - self.reticle.1) / 0.20).clamp(-1.0, 1.0),
+        ];
+        spec.encode(&[ActionValue::MultiBinary(keys), ActionValue::Continuous(aim)])
+    }
 }
 
 /// Spatial pointer (`FactoredPointer(8, 8)`) + click-type (`Discrete(3)`).
@@ -158,6 +171,19 @@ impl SpatialClickMenu {
 
     pub fn target(&self) -> (usize, usize, usize) {
         (self.target_y, self.target_x, self.icon_kind)
+    }
+
+    /// Reference demonstrator action selecting the exact target tile and click type.
+    pub fn oracle_action(&self, spec: &ActionSpec) -> ActionIndices {
+        spec.encode(&[
+            ActionValue::SpatialPointer {
+                y: self.target_y,
+                x: self.target_x,
+                norm_y: (self.target_y as f32 + 0.5) / Self::GRID as f32,
+                norm_x: (self.target_x as f32 + 0.5) / Self::GRID as f32,
+            },
+            ActionValue::Discrete(self.icon_kind),
+        ])
     }
 
     fn spawn_target(&mut self) {
@@ -259,6 +285,102 @@ impl SpatialClickMenu {
                 1,
                 cell - 1,
                 [245, 245, 245],
+            );
+        }
+        RgbFrame::new(FRAME_SIDE, FRAME_SIDE, pixels)
+    }
+}
+
+/// Long-horizon visual memory benchmark (`docs/modern_games_plan.md` Phase 4).
+///
+/// Frame `0` displays one of three colored cue banners (Red=0, Green=1, Blue=2).
+/// Frames `1..delay` display a neutral corridor with a bottom progress bar and
+/// zero cue color. Frame `delay` displays a yellow decision gate: choosing the
+/// action matching frame `0`'s cue awards `+1.0` (random = 33.3%).
+pub struct DelayedCueCorridor {
+    rng: StdRng,
+    cue: usize,
+    step: usize,
+    delay: usize,
+}
+
+impl DelayedCueCorridor {
+    pub fn action_spec() -> ActionSpec {
+        ActionSpec::discrete(3)
+    }
+
+    pub fn new(seed: u64, delay: usize) -> Self {
+        assert!(delay >= 2);
+        let mut env = Self {
+            rng: StdRng::seed_from_u64(seed),
+            cue: 0,
+            step: 0,
+            delay,
+        };
+        env.reset();
+        env
+    }
+
+    pub fn cue(&self) -> usize {
+        self.cue
+    }
+
+    pub fn reset(&mut self) -> RgbFrame {
+        self.cue = self.rng.random_range(0..3);
+        self.step = 0;
+        self.render()
+    }
+
+    pub fn oracle_action(&self) -> ActionIndices {
+        ActionIndices::single(self.cue)
+    }
+
+    pub fn step(&mut self, action: &ActionIndices) -> Transition {
+        let choice = action
+            .as_single()
+            .expect("DelayedCueCorridor uses Discrete(3)");
+        let at_gate = self.step >= self.delay;
+        let hit = at_gate && choice == self.cue;
+        if !at_gate {
+            self.step += 1;
+        }
+        Transition {
+            frame: self.render(),
+            reward: Reward {
+                extrinsic: f32::from(hit),
+                intrinsic: 0.0,
+            },
+            terminated: at_gate,
+            truncated: false,
+        }
+    }
+
+    pub fn render(&self) -> RgbFrame {
+        let mut pixels = vec![24_u8; FRAME_SIDE * FRAME_SIDE * 3];
+        // Subtle corridor side walls.
+        fill_rect(&mut pixels, 0, 0, 6, FRAME_SIDE, [48, 52, 62]);
+        fill_rect(&mut pixels, FRAME_SIDE - 6, 0, 6, FRAME_SIDE, [48, 52, 62]);
+        if self.step == 0 {
+            let cue_color = match self.cue {
+                0 => [235, 65, 65],
+                1 => [65, 220, 95],
+                _ => [70, 140, 245],
+            };
+            fill_rect(&mut pixels, 14, 14, 36, 36, cue_color);
+        } else if self.step >= self.delay {
+            // Bright yellow decision gate (no cue color shown).
+            fill_rect(&mut pixels, 12, 12, 40, 40, [240, 215, 55]);
+        } else {
+            // Neutral corridor progress bar along the bottom.
+            let frac = self.step as f32 / self.delay as f32;
+            let bar_w = ((FRAME_SIDE - 16) as f32 * frac).round() as usize;
+            fill_rect(
+                &mut pixels,
+                8,
+                FRAME_SIDE - 10,
+                bar_w.max(2),
+                5,
+                [180, 185, 195],
             );
         }
         RgbFrame::new(FRAME_SIDE, FRAME_SIDE, pixels)
@@ -396,5 +518,37 @@ mod tests {
             ]);
             assert_eq!(env.step(&spec, &act).reward.extrinsic, 1.0);
         }
+    }
+
+    #[test]
+    fn delayed_cue_corridor_oracle_is_exact_and_cue_disappears_after_step_zero() {
+        let mut env = DelayedCueCorridor::new(29, 32);
+        let f0 = env.reset();
+        let mut neutral = env.step(&ActionIndices::single(0)).frame;
+        assert_ne!(f0.pixels(), neutral.pixels());
+        let mut env2 = DelayedCueCorridor::new(29, 32);
+        for _ in 0..10 {
+            env2.reset();
+            if env2.cue() != env.cue() {
+                break;
+            }
+        }
+        assert_ne!(env.cue(), env2.cue());
+        let neutral2 = env2.step(&ActionIndices::single(0)).frame;
+        assert_eq!(
+            neutral.pixels(),
+            neutral2.pixels(),
+            "corridor frames must not leak the initial cue color"
+        );
+        for _ in 1..32 {
+            let tr = env.step(&ActionIndices::single(0));
+            assert!(!tr.terminated);
+            assert_eq!(tr.reward.extrinsic, 0.0);
+            neutral = tr.frame;
+        }
+        let _ = neutral;
+        let final_tr = env.step(&env.oracle_action());
+        assert!(final_tr.terminated);
+        assert_eq!(final_tr.reward.extrinsic, 1.0);
     }
 }
