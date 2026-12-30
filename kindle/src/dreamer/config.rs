@@ -215,6 +215,10 @@ fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
 
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
+
 /// Configuration of the D3 baseline. Defaults use the upstream 12M preset;
 /// the pinned upstream default is 200M. Larger presets remain one enum change.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -273,6 +277,10 @@ pub struct DreamerConfig {
     /// (2.2-step half-life), preserving cues across horizons exceeding BPTT.
     #[serde(default, skip_serializing_if = "is_false")]
     pub multi_timescale_gru: bool,
+    /// Number of causal episodic key-value memory slots attended by the
+    /// posterior in one differentiable hop (0 disables episodic memory).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub episodic_memory_slots: usize,
     /// Per-patch hidden width immediately before the 64-channel feature decoder
     /// output. Fresh configs use 64 to avoid a hard affine rank bottleneck.
     /// Zero preserves the preset vision depth for legacy checkpoints.
@@ -426,6 +434,7 @@ impl DreamerConfig {
             rgb_attention_pool_queries: None,
             rgb_token_proj_channels: None,
             multi_timescale_gru: false,
+            episodic_memory_slots: 0,
             observation_decoder_depth: OBSERVATION_CHANNELS,
             // Full visual replay entries are intentionally compressed to a
             // fixed 7x7x64 map. 100k entries are ~1.25 GB before RSSM context.
@@ -542,6 +551,17 @@ impl DreamerConfig {
     pub fn feature_dim(&self) -> usize {
         let size = self.network();
         size.deter + size.stoch * size.classes
+    }
+
+    /// Feature width consumed by decision/value/reward heads (`feature_dim`
+    /// plus the optional O(1)-hop episodic memory readout).
+    pub fn decision_feature_dim(&self) -> usize {
+        self.feature_dim()
+            + if self.episodic_memory_slots > 0 {
+                super::networks::EPISODIC_READOUT_DIM
+            } else {
+                0
+            }
     }
 
     pub(crate) fn latent_parameter_classes(&self) -> usize {
@@ -866,6 +886,9 @@ impl DreamerConfig {
                     == (self.loss_scales.reconstruction > 0.0))
         {
             return Err("RGB learning requires exactly one of reconstruction or CDP, without host visitation".into());
+        }
+        if self.episodic_memory_slots == 1 {
+            return Err("episodic_memory_slots must be 0 (disabled) or >= 2".into());
         }
         if !self.demo_bc_scale.is_finite() || self.demo_bc_scale < 0.0 {
             return Err("demo_bc_scale must be finite and non-negative".into());

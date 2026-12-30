@@ -31,8 +31,12 @@ use super::distributions::{
     sample_probabilities_at, softmax_unimix,
 };
 use super::intrinsic::{VisitationBonus, VisitationState};
+use super::networks::EPISODIC_SUMMARY_DIM;
 use super::readback::Readback;
-use super::replay::{FrameFlags, ReplayFrame, Reward, SequenceBatch, SequenceReplay};
+use super::replay::{
+    EpisodicRing, FrameFlags, ReplayFrame, Reward, SequenceBatch, SequenceReplay,
+    summarize_observation, summarize_rgb_frame,
+};
 use super::runtime::{
     build_session, configure_d3_optimizer, ema_matching, initialize_d3, share_matching,
     sync_matching, sync_matching_many,
@@ -348,6 +352,7 @@ pub struct DreamerCore {
     behavior_value_live: Option<Session>,
     deter: Vec<f32>,
     stoch: Vec<f32>,
+    episodic_ring: EpisodicRing,
     observation: Vec<f32>,
     encoded_observation: Vec<f32>,
     feature: Vec<f32>,
@@ -501,6 +506,9 @@ impl DreamerCore {
         ] {
             share_matching(&mut world_train, target, "world.");
         }
+        if config.episodic_memory_slots > 0 {
+            share_matching(&mut world_train, &mut policy_live, "world.episodic_memory.");
+        }
         share_matching(&mut world_train, &mut world_posterior, "world.");
         if let Some(prefix) = &mut replay_prefix {
             share_matching(&mut world_train, prefix, "world.");
@@ -537,6 +545,7 @@ impl DreamerCore {
             return_normalizer: PercentileNormalizer::new(config.return_norm_rate, 1.0),
             deter: vec![0.0; size.deter],
             stoch: vec![0.0; size.stoch * size.classes],
+            episodic_ring: EpisodicRing::new(config.episodic_memory_slots),
             observation: vec![0.0; config.observation_dim()],
             encoded_observation: vec![0.0; config.encoded_observation_dim()],
             feature: vec![0.0; config.feature_dim()],
@@ -743,6 +752,16 @@ impl DreamerCore {
     pub fn posterior_reward_prediction(&mut self) -> f32 {
         self.world_heads_live.set_input("deter", &self.deter);
         self.world_heads_live.set_input("stoch", &self.stoch);
+        if self.config.episodic_memory_slots > 0 {
+            let slots = self.config.episodic_memory_slots + 1;
+            let mut mem = vec![0.0; slots * EPISODIC_SUMMARY_DIM];
+            let mut bias = vec![0.0; slots];
+            self.episodic_ring.pack_into(&mut mem, &mut bias);
+            self.world_heads_live.set_input("episodic_memory", &mem);
+            self.world_heads_live.set_input("episodic_bias", &bias);
+            self.world_heads_live
+                .set_input("previous_action", &vec![0.0; self.config.action_dim()]);
+        }
         self.world_heads_live.step();
         self.world_heads_live.wait();
         let mut reward_logits = vec![0.0; self.config.value_bins];
@@ -872,6 +891,16 @@ impl DreamerCore {
             }
             self.world_heads_live.set_input("deter", &deter);
             self.world_heads_live.set_input("stoch", &stoch);
+            if self.config.episodic_memory_slots > 0 {
+                let slots = self.config.episodic_memory_slots + 1;
+                let mut mem = vec![0.0; slots * EPISODIC_SUMMARY_DIM];
+                let mut bias = vec![0.0; slots];
+                self.episodic_ring.pack_into(&mut mem, &mut bias);
+                self.world_heads_live.set_input("episodic_memory", &mem);
+                self.world_heads_live.set_input("episodic_bias", &bias);
+                self.world_heads_live
+                    .set_input("previous_action", &action_one_hot);
+            }
             self.world_heads_live.step();
             self.world_heads_live.wait();
             let mut reward_logits = vec![0.0; self.config.value_bins];
@@ -1092,6 +1121,14 @@ impl DreamerCore {
             "observe the pending action first"
         );
         self.policy_live.set_input("feature", &self.feature);
+        if self.config.episodic_memory_slots > 0 {
+            let slots = self.config.episodic_memory_slots + 1;
+            let mut mem = vec![0.0; slots * EPISODIC_SUMMARY_DIM];
+            let mut bias = vec![0.0; slots];
+            self.episodic_ring.pack_into(&mut mem, &mut bias);
+            self.policy_live.set_input("episodic_memory", &mem);
+            self.policy_live.set_input("episodic_bias", &bias);
+        }
         self.policy_live.step();
         self.policy_live.wait();
         let mut logits = vec![0.0; self.config.action_dim()];
@@ -1118,6 +1155,14 @@ impl DreamerCore {
             assert!(mask.iter().any(|valid| *valid));
         }
         self.policy_live.set_input("feature", &self.feature);
+        if self.config.episodic_memory_slots > 0 {
+            let slots = self.config.episodic_memory_slots + 1;
+            let mut mem = vec![0.0; slots * EPISODIC_SUMMARY_DIM];
+            let mut bias = vec![0.0; slots];
+            self.episodic_ring.pack_into(&mut mem, &mut bias);
+            self.policy_live.set_input("episodic_memory", &mem);
+            self.policy_live.set_input("episodic_bias", &bias);
+        }
         self.policy_live.step();
         self.policy_live.wait();
         let mut logits = vec![0.0; self.config.action_count];
@@ -1325,6 +1370,13 @@ impl DreamerCore {
             .set_input("keep_stoch", &vec![keep; size.stoch * size.classes]);
         self.world_observe_live
             .set_input("keep_action", &vec![keep; self.config.action_count]);
+        if self.config.episodic_memory_slots > 0 {
+            if reset {
+                self.episodic_ring.clear();
+            }
+            let summary = summarize_observation(observation, &self.config);
+            self.episodic_ring.push_if_novel(summary);
+        }
         self.world_observe_live.step();
         let mut logits = vec![0.0; size.stoch * size.classes];
         self.readback.read(
@@ -1527,6 +1579,27 @@ impl DreamerCore {
                         .set_input(&format!("keep_stoch_{local_time}"), &keep_stoch);
                     self.world_train
                         .set_input(&format!("keep_action_{local_time}"), &keep_action);
+                    if self.config.episodic_memory_slots > 0 {
+                        let slots = self.config.episodic_memory_slots + 1;
+                        self.world_train.set_input(
+                            &format!("episodic_memory_{local_time}"),
+                            row_slice(
+                                &batch.episodic_memory[time],
+                                first_row,
+                                microbatch_rows,
+                                slots * EPISODIC_SUMMARY_DIM,
+                            ),
+                        );
+                        self.world_train.set_input(
+                            &format!("episodic_bias_{local_time}"),
+                            row_slice(
+                                &batch.episodic_bias[time],
+                                first_row,
+                                microbatch_rows,
+                                slots,
+                            ),
+                        );
+                    }
                     self.world_train.set_input(
                         &format!("posterior_sample_{local_time}"),
                         row_slice(
@@ -1765,6 +1838,13 @@ impl DreamerCore {
             targets.push(decoder);
         }
         sync_matching_many(&self.world_train, &mut targets, "world.");
+        if self.config.episodic_memory_slots > 0 {
+            sync_matching(
+                &self.world_train,
+                &mut self.policy_live,
+                "world.episodic_memory.",
+            );
+        }
     }
 
     fn update_target_encoder(&mut self) {
@@ -1810,6 +1890,24 @@ impl DreamerCore {
         }
         self.uniforms_gpu
             .fill(&mut self.rngs.imagination, &uniform_targets);
+        if self.config.episodic_memory_slots > 0 {
+            let mem = flatten_time(&batch.episodic_memory);
+            let bias = flatten_time(&batch.episodic_bias);
+            self.imagination.set_input("episodic_memory", &mem);
+            self.imagination.set_input("episodic_bias", &bias);
+            let mut initial_action = flatten_time(&batch.previous_actions);
+            let action_dim = self.config.action_dim();
+            for time in 0..self.config.batch_length {
+                for row in 0..self.config.batch_size {
+                    if batch.flags[time][row].is_first {
+                        let start = (time * self.config.batch_size + row) * action_dim;
+                        initial_action[start..start + action_dim].fill(0.0);
+                    }
+                }
+            }
+            self.imagination
+                .set_input("initial_action", &initial_action);
+        }
         #[cfg(test)]
         meganeura::profiler::record_instant("phase:imagination_inputs_ready");
         self.device_copies.copy(&[
@@ -1856,9 +1954,14 @@ impl DreamerCore {
                 (&self.behavior_slow, 0),
             ])
         });
-        let deter = flatten_time(&posterior.deter);
-        let stoch = flatten_time(&posterior.stoch);
-        let replay_start_feature = join_features(&deter, &stoch, starts, &self.config);
+        let decision_dim = self.config.decision_feature_dim();
+        let mut replay_start_feature = if self.config.episodic_memory_slots > 0 {
+            vec![0.0; starts * decision_dim]
+        } else {
+            let deter = flatten_time(&posterior.deter);
+            let stoch = flatten_time(&posterior.stoch);
+            join_features(&deter, &stoch, starts, &self.config)
+        };
         let distribution_elements = if decoded_buffers.is_some() {
             all_rows
         } else {
@@ -1913,6 +2016,14 @@ impl DreamerCore {
             (distribution_buffers[1], &mut value_logits),
             (distribution_buffers[2], &mut slow_logits),
         ];
+        if self.config.episodic_memory_slots > 0 {
+            readbacks.push((
+                self.imagination
+                    .output_buffer(world::IMAGINATION_ALL_FEATURES)
+                    .unwrap(),
+                &mut replay_start_feature,
+            ));
+        }
         if self.config.uses_disagreement() {
             readbacks.push((
                 self.imagination
@@ -2068,7 +2179,7 @@ impl DreamerCore {
             .collect::<Vec<_>>();
 
         let replay_rows = self.config.batch_size * (self.config.batch_length - 1);
-        let mut replay_feature = vec![0.0; replay_rows * self.config.feature_dim()];
+        let mut replay_feature = vec![0.0; replay_rows * decision_dim];
         let mut replay_weight = vec![0.0; replay_rows];
         let mut replay_value_target = vec![0.0; replay_rows * self.config.value_bins];
         let mut replay_slow_target = vec![0.0; replay_rows * self.config.value_bins];
@@ -2119,12 +2230,9 @@ impl DreamerCore {
             for time in 0..self.config.batch_length - 1 {
                 let start = time * self.config.batch_size + batch_row;
                 let row = time * self.config.batch_size + batch_row;
-                replay_feature
-                    [row * self.config.feature_dim()..(row + 1) * self.config.feature_dim()]
-                    .copy_from_slice(
-                        &replay_start_feature[start * self.config.feature_dim()
-                            ..(start + 1) * self.config.feature_dim()],
-                    );
+                replay_feature[row * decision_dim..(row + 1) * decision_dim].copy_from_slice(
+                    &replay_start_feature[start * decision_dim..(start + 1) * decision_dim],
+                );
                 replay_weight[row] = 1.0 - last[time];
                 self.bins.encode(
                     replay_return[time],
@@ -4272,5 +4380,129 @@ mod tests {
     fn default_agent_sessions_build() {
         let agent = DreamerCore::new(DreamerConfig::new(4)).unwrap();
         assert_eq!(agent.config().model_size, super::super::ModelSize::Size12M);
+    }
+
+    #[test]
+    #[ignore = "requires GPU; verifies O(1)-hop EpisodicMemory solves delayed cue at 2x BPTT"]
+    fn episodic_memory_solves_delayed_cue_beyond_bptt() {
+        use super::super::ModelSize;
+
+        let delay = 32usize;
+        let mut config = DreamerConfig::tiny(3);
+        config.model_size = ModelSize::Size1M;
+        config.batch_size = 8;
+        config.batch_length = 16;
+        config.world_backprop_length = 16;
+        config.imagination_length = 15;
+        config.replay_context = 1;
+        config.episodic_memory_slots = 32;
+        config.replay_capacity = 20_000;
+        config.value_bins = 255;
+        config.learning_rate = 3e-3;
+        config.learning_rate_warmup = 20;
+        config.actor_unimix = 0.05;
+        config.actor_entropy = 3e-2;
+        config.loss_scales.reconstruction = 1.0;
+        config.loss_scales.future_prediction = 0.0;
+        config.actor_critic_gradient = true;
+        config.seed = 7;
+        config.validate();
+
+        let make_obs = |tag: usize| {
+            let mut vals = vec![-0.4f32; config.observation_dim()];
+            match tag {
+                0 => vals[0..1000].fill(0.45),
+                1 => vals[1000..2000].fill(0.45),
+                2 => vals[2000..3000].fill(0.45),
+                3 => vals[0..500].fill(0.0),
+                _ => vals.fill(0.3),
+            }
+            Observation::from_vec(vals)
+        };
+
+        let mut core = DreamerCore::new(config.clone()).unwrap();
+        let mut rng = StdRng::seed_from_u64(99);
+        for ep in 0..180 {
+            let cue = ep % 3;
+            let chosen = (ep / 3) % 3;
+            core.begin_episode(make_obs(cue));
+            for step in 1..=delay {
+                let obs = if step == delay {
+                    make_obs(4)
+                } else {
+                    make_obs(3)
+                };
+                core.observe_recorded(
+                    rng.random_range(0..3),
+                    obs,
+                    Reward::default(),
+                    FrameFlags::default(),
+                );
+            }
+            core.observe_recorded(
+                chosen,
+                make_obs(4),
+                Reward {
+                    extrinsic: if chosen == cue { 1.0 } else { 0.0 },
+                    intrinsic: 0.0,
+                },
+                FrameFlags {
+                    is_last: true,
+                    is_terminal: true,
+                    ..FrameFlags::default()
+                },
+            );
+        }
+
+        for _ in 0..2_400 {
+            core.learn().unwrap();
+        }
+        let mut hits = 0usize;
+        for cue in 0..3 {
+            let mut pr = [0.0f32; 3];
+            for _ in 0..10 {
+                core.begin_episode(make_obs(cue));
+                for step in 1..=delay {
+                    let obs = if step == delay {
+                        make_obs(4)
+                    } else {
+                        make_obs(3)
+                    };
+                    core.observe_recorded(0, obs, Reward::default(), FrameFlags::default());
+                }
+                for (a, slot) in pr.iter_mut().enumerate() {
+                    *slot += core.prior_reward_prediction(a);
+                }
+                let act = core.act(ActionMode::Sample, None);
+                if act == cue {
+                    hits += 1;
+                }
+                core.observe(
+                    make_obs(4),
+                    Reward::default(),
+                    FrameFlags {
+                        is_last: true,
+                        is_terminal: true,
+                        ..FrameFlags::default()
+                    },
+                );
+            }
+            assert!(
+                pr[cue] / 10.0 > 0.85,
+                "expected high diagonal prior reward for cue {cue}, got {pr:?}"
+            );
+            for (a, &val) in pr.iter().enumerate() {
+                if a != cue {
+                    assert!(
+                        val / 10.0 < 0.15,
+                        "expected low off-diagonal prior reward for cue {cue} action {a}, got {pr:?}"
+                    );
+                }
+            }
+        }
+        assert!(
+            hits >= 25,
+            "expected >= 25/30 delayed-cue hits at 2x BPTT, got {hits}/30"
+        );
     }
 }

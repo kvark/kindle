@@ -7,10 +7,10 @@ use super::behavior;
 use super::config::{DreamerConfig, ObservationKind};
 use super::exploration::Disagreement;
 use super::networks::{
-    DREAMER_NORM_EPSILON, FeatureDecoder, LinearNorm, MlpHead, ObservationDecoder, Prior,
-    Representation, RssmCore, categorical_kl, concat_columns, feature, gumbel_sample,
-    mixed_probabilities, scale, slice_columns, straight_through_sample, sum,
-    weighted_cross_entropy,
+    DREAMER_NORM_EPSILON, EPISODIC_SUMMARY_DIM, EpisodicMemory, FeatureDecoder, LinearNorm,
+    MlpHead, ObservationDecoder, Prior, Representation, RssmCore, augment_decision_state,
+    categorical_kl, concat_columns, feature, gumbel_sample, mixed_probabilities, scale,
+    slice_columns, straight_through_sample, sum, weighted_cross_entropy,
 };
 #[cfg(test)]
 use crate::vision::{OBSERVATION_CHANNELS, OBSERVATION_GRID};
@@ -103,22 +103,65 @@ impl Dynamics {
 }
 
 struct WorldHeads {
+    action_embed: Option<LinearNorm>,
     reward: MlpHead,
     continuation: MlpHead,
+    state_dim: usize,
+    units: usize,
 }
 
 impl WorldHeads {
     fn new(graph: &mut Graph, config: &DreamerConfig) -> Self {
         let units = config.network().units;
-        let inputs = config.feature_dim();
+        let state_dim = config.decision_feature_dim();
+        let action_embed = (config.episodic_memory_slots > 0).then(|| {
+            LinearNorm::new(
+                graph,
+                "world.reward.action_embed",
+                config.action_dim(),
+                units,
+            )
+        });
+        let reward_inputs = state_dim + if action_embed.is_some() { units } else { 0 };
+        let reward_layers = if config.episodic_memory_slots > 0 {
+            2
+        } else {
+            1
+        };
         Self {
-            reward: MlpHead::new(graph, "world.reward", inputs, units, 1, config.value_bins),
-            continuation: MlpHead::new(graph, "world.continuation", inputs, units, 1, 1),
+            action_embed,
+            reward: MlpHead::new(
+                graph,
+                "world.reward",
+                reward_inputs,
+                units,
+                reward_layers,
+                config.value_bins,
+            ),
+            continuation: MlpHead::new(graph, "world.continuation", state_dim, units, 1, 1),
+            state_dim,
+            units,
         }
     }
 
-    fn forward(&self, graph: &mut Graph, state: NodeId) -> (NodeId, NodeId) {
-        let reward = self.reward.forward(graph, state);
+    fn forward(
+        &self,
+        graph: &mut Graph,
+        state: NodeId,
+        previous_action: Option<NodeId>,
+        rows: usize,
+    ) -> (NodeId, NodeId) {
+        let reward_input = match (&self.action_embed, previous_action) {
+            (Some(embed), Some(action)) => {
+                let embedded = embed.forward(graph, action);
+                concat_columns(graph, state, embedded, rows, self.state_dim, self.units)
+            }
+            (None, _) => state,
+            (Some(_), None) => {
+                panic!("previous_action is required by WorldHeads when episodic_memory_slots > 0")
+            }
+        };
+        let reward = self.reward.forward(graph, reward_input);
         let continuation = self.continuation.forward(graph, state);
         let continuation = graph.sigmoid(continuation);
         (reward, continuation)
@@ -128,6 +171,7 @@ impl WorldHeads {
 struct WorldModel {
     dynamics: Dynamics,
     representation: Representation,
+    episodic_memory: Option<EpisodicMemory>,
     target_encoder: Option<super::networks::rgb::Encoder>,
     decoder: Option<ObservationDecoder>,
     future_predictor: Option<FuturePredictor>,
@@ -145,6 +189,14 @@ impl WorldModel {
         Self {
             dynamics: Dynamics::new(graph, config),
             representation: Representation::new(graph, config),
+            episodic_memory: (config.episodic_memory_slots > 0).then(|| {
+                EpisodicMemory::new(
+                    graph,
+                    "world.episodic_memory",
+                    config.episodic_memory_slots,
+                    config.feature_dim(),
+                )
+            }),
             target_encoder: config.cdp_target_ema_rate.map(|_| {
                 super::networks::rgb::Encoder::with_prefix(graph, config, "world.target_encoder")
             }),
@@ -160,7 +212,7 @@ impl WorldModel {
             replay_value: MlpHead::new(
                 graph,
                 "behavior.value",
-                config.feature_dim(),
+                config.decision_feature_dim(),
                 units,
                 3,
                 config.value_bins,
@@ -404,6 +456,23 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
         }
 
         let state = feature(&mut graph, deter, stoch, batch, config);
+        let episodic = (config.episodic_memory_slots > 0).then(|| {
+            let slots = config.episodic_memory_slots + 1;
+            let mem = graph.input(
+                &format!("episodic_memory_{time}"),
+                &[batch, slots, EPISODIC_SUMMARY_DIM],
+            );
+            let bias = graph.input(&format!("episodic_bias_{time}"), &[batch, slots]);
+            (mem, bias)
+        });
+        let decision_state = augment_decision_state(
+            &mut graph,
+            model.episodic_memory.as_ref(),
+            state,
+            episodic,
+            batch,
+            config.feature_dim(),
+        );
         head_inputs.push(HeadInputs {
             observation: if config.is_cdp() {
                 cdp_targets[time]
@@ -412,6 +481,8 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
             },
             deter,
             state,
+            decision_state,
+            masked_action,
             keep_action,
         });
 
@@ -468,6 +539,8 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
             observation,
             deter,
             state,
+            decision_state,
+            masked_action,
             keep_action,
         } = HeadInputs::stack(&mut graph, chunk, config);
         let mut target = |name, width| {
@@ -557,9 +630,10 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
             reconstruction_losses.push(scale(&mut graph, reconstruction_loss, 1.0 / rows as f32));
         }
 
-        let reward = model.heads.reward.forward(&mut graph, state);
-        let continuation = model.heads.continuation.forward(&mut graph, state);
-        let continuation = graph.sigmoid(continuation);
+        let (reward, continuation) =
+            model
+                .heads
+                .forward(&mut graph, decision_state, Some(masked_action), rows);
         // Keep the reduction explicit because this value is composed into the
         // joint loss and exported as a metric. The fused backend loss stores
         // per-row partials and is only scalar when used as a terminal output.
@@ -576,9 +650,9 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
             rows,
         ));
         let replay_value_state = if config.replay_value_gradient {
-            state
+            decision_state
         } else {
-            graph.stop_gradient(state)
+            graph.stop_gradient(decision_state)
         };
         let value = model
             .replay_value
@@ -593,7 +667,7 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
         {
             // Same stopped targets and frozen heads as behavior training. Only
             // imagination t=0 is a posterior state; later states are detached.
-            let logits = actor.forward_frozen(&mut graph, state);
+            let logits = actor.forward_frozen(&mut graph, decision_state);
             let (policy, _, _) = behavior::policy_loss(
                 &mut graph,
                 config,
@@ -611,7 +685,9 @@ fn training_graph(config: &DreamerConfig, length: usize, time_batch_length: usiz
             } else {
                 policy
             };
-            let value = model.replay_value.forward_frozen(&mut graph, state);
+            let value = model
+                .replay_value
+                .forward_frozen(&mut graph, decision_state);
             initial_policy_losses.push(policy);
             initial_value_losses.push(behavior::value_loss(
                 &mut graph,
@@ -707,6 +783,8 @@ struct HeadInputs {
     observation: NodeId,
     deter: NodeId,
     state: NodeId,
+    decision_state: NodeId,
+    masked_action: NodeId,
     keep_action: NodeId,
 }
 
@@ -739,6 +817,8 @@ impl HeadInputs {
             observation: stack(|step| step.observation, config.prediction_dim()),
             deter: stack(|step| step.deter, config.network().deter),
             state: stack(|step| step.state, config.feature_dim()),
+            decision_state: stack(|step| step.decision_state, config.decision_feature_dim()),
+            masked_action: stack(|step| step.masked_action, config.action_count),
             keep_action: stack(|step| step.keep_action, config.action_count),
         }
     }
@@ -922,24 +1002,50 @@ pub fn build_imagination_graph(config: &DreamerConfig) -> Graph {
     let size = config.network();
     let mut graph = Graph::new();
     let dynamics = Dynamics::new(&mut graph, config);
+    let episodic_memory = (config.episodic_memory_slots > 0).then(|| {
+        EpisodicMemory::new(
+            &mut graph,
+            "world.episodic_memory",
+            config.episodic_memory_slots,
+            config.feature_dim(),
+        )
+    });
     let heads = WorldHeads::new(&mut graph, config);
     let actor = behavior::actor_head(&mut graph, config);
     let value = MlpHead::new(
         &mut graph,
         "behavior.value",
-        config.feature_dim(),
+        config.decision_feature_dim(),
         size.units,
         3,
         config.value_bins,
     );
     let mut deter = graph.input("deter", &[rows, size.deter]);
     let mut stoch = graph.input("stoch", &[rows * size.stoch, size.classes]);
+    let episodic = (config.episodic_memory_slots > 0).then(|| {
+        let slots = config.episodic_memory_slots + 1;
+        let mem = graph.input("episodic_memory", &[rows, slots, EPISODIC_SUMMARY_DIM]);
+        let bias = graph.input("episodic_bias", &[rows, slots]);
+        (mem, bias)
+    });
     let mut features = Vec::with_capacity(horizon + 1);
+    let mut raw_features = Vec::with_capacity(horizon);
     let mut actions = Vec::with_capacity(horizon);
     for time in 0..horizon {
         let state = feature(&mut graph, deter, stoch, rows, config);
-        features.push(state);
-        let logits = actor.forward(&mut graph, state);
+        let decision_state = augment_decision_state(
+            &mut graph,
+            episodic_memory.as_ref(),
+            state,
+            episodic,
+            rows,
+            config.feature_dim(),
+        );
+        features.push(decision_state);
+        if config.uses_disagreement() {
+            raw_features.push(state);
+        }
+        let logits = actor.forward(&mut graph, decision_state);
         let uniforms = graph.input(
             &format!("action_uniforms_{time}"),
             &[rows, config.action_dim()],
@@ -970,16 +1076,38 @@ pub fn build_imagination_graph(config: &DreamerConfig) -> Graph {
             config.unimix,
         );
     }
-    features.push(feature(&mut graph, deter, stoch, rows, config));
-    let imagined = stack_time(&mut graph, &features[..horizon], rows, config.feature_dim());
-    let all = stack_time(&mut graph, &features, rows, config.feature_dim());
+    let final_state = feature(&mut graph, deter, stoch, rows, config);
+    features.push(augment_decision_state(
+        &mut graph,
+        episodic_memory.as_ref(),
+        final_state,
+        episodic,
+        rows,
+        config.feature_dim(),
+    ));
+    let imagined = stack_time(
+        &mut graph,
+        &features[..horizon],
+        rows,
+        config.decision_feature_dim(),
+    );
+    let all = stack_time(&mut graph, &features, rows, config.decision_feature_dim());
+    let all_previous_actions = (config.episodic_memory_slots > 0).then(|| {
+        let initial_action = graph.input("initial_action", &[rows, config.action_count]);
+        let mut seq = Vec::with_capacity(horizon + 1);
+        seq.push(initial_action);
+        seq.extend_from_slice(&actions);
+        stack_time(&mut graph, &seq, rows, config.action_count)
+    });
     let actions = stack_time(&mut graph, &actions, rows, config.action_count);
-    let (reward, continuation) = heads.forward(&mut graph, all);
+    let (reward, continuation) =
+        heads.forward(&mut graph, all, all_previous_actions, rows * (horizon + 1));
     let values = value.forward(&mut graph, all);
     let mut outputs = vec![imagined, all, actions, reward, continuation, values];
     if config.uses_disagreement() {
         let ensemble = Disagreement::new(&mut graph, config);
-        outputs.push(ensemble.bonus(&mut graph, imagined, actions));
+        let raw_imagined = stack_time(&mut graph, &raw_features, rows, config.feature_dim());
+        outputs.push(ensemble.bonus(&mut graph, raw_imagined, actions));
     }
     graph.set_outputs(outputs);
     graph
@@ -1104,14 +1232,38 @@ fn head_graph(config: &DreamerConfig, batch: usize, expose_state: bool) -> Graph
     assert!(batch > 0);
     let size = config.network();
     let mut graph = Graph::new();
+    let episodic_memory = (config.episodic_memory_slots > 0).then(|| {
+        EpisodicMemory::new(
+            &mut graph,
+            "world.episodic_memory",
+            config.episodic_memory_slots,
+            config.feature_dim(),
+        )
+    });
     let heads = WorldHeads::new(&mut graph, config);
     let deter = graph.input("deter", &[batch, size.deter]);
     let stoch = graph.input("stoch", &[batch * size.stoch, size.classes]);
     let state = feature(&mut graph, deter, stoch, batch, config);
-    let (reward, continuation) = heads.forward(&mut graph, state);
+    let episodic = (config.episodic_memory_slots > 0).then(|| {
+        let slots = config.episodic_memory_slots + 1;
+        let mem = graph.input("episodic_memory", &[batch, slots, EPISODIC_SUMMARY_DIM]);
+        let bias = graph.input("episodic_bias", &[batch, slots]);
+        (mem, bias)
+    });
+    let decision_state = augment_decision_state(
+        &mut graph,
+        episodic_memory.as_ref(),
+        state,
+        episodic,
+        batch,
+        config.feature_dim(),
+    );
+    let previous_action = (config.episodic_memory_slots > 0)
+        .then(|| graph.input("previous_action", &[batch, config.action_count]));
+    let (reward, continuation) = heads.forward(&mut graph, decision_state, previous_action, batch);
     let mut outputs = vec![reward, continuation];
     if expose_state {
-        outputs.push(state);
+        outputs.push(decision_state);
     }
     graph.set_outputs(outputs);
     graph

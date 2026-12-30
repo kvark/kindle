@@ -88,6 +88,9 @@ struct Args {
     /// Enable chrono-spaced multi-timescale GRU update biases (-1.0..-4.5).
     #[arg(long)]
     multi_timescale_gru: bool,
+    /// Number of O(1)-hop causal episodic memory slots in Posterior (0 disables).
+    #[arg(long, default_value_t = 0)]
+    episodic_memory: usize,
     /// Free-nats floor for KL regularization (default 1.0).
     #[arg(long, default_value_t = 1.0)]
     free_nats: f32,
@@ -132,6 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.world_backprop_length = args.world_bptt.unwrap_or(config.batch_length);
     config.replay_context = args.replay_context;
     config.multi_timescale_gru = args.multi_timescale_gru;
+    config.episodic_memory_slots = args.episodic_memory;
     config.free_nats = args.free_nats;
     config.replay_capacity = 50_000;
     config.train_ratio = args.train_ratio;

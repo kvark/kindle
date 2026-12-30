@@ -4,7 +4,8 @@ use meganeura::{Graph, graph::NodeId};
 
 use super::config::DreamerConfig;
 use super::networks::{
-    MlpHead, mixed_log_probabilities, scale, slice_columns, sum, weighted_cross_entropy,
+    EPISODIC_SUMMARY_DIM, EpisodicMemory, MlpHead, augment_decision_state, mixed_log_probabilities,
+    scale, slice_columns, sum, weighted_cross_entropy,
 };
 
 pub const LOSS_TOTAL: usize = 0;
@@ -14,12 +15,12 @@ pub const LOSS_REPLAY_VALUE: usize = 3;
 pub const POLICY_ENTROPY: usize = 4;
 pub const WEIGHTED_POLICY_ENTROPY: usize = 5;
 
-/// The actor's logits head over the latent feature.
+/// The actor's logits head over the decision feature.
 pub(crate) fn actor_head(graph: &mut Graph, config: &DreamerConfig) -> MlpHead {
     MlpHead::new(
         graph,
         "behavior.actor",
-        config.feature_dim(),
+        config.decision_feature_dim(),
         config.network().units,
         3,
         config.action_dim(),
@@ -39,7 +40,7 @@ impl BehaviorModel {
             value: MlpHead::new(
                 graph,
                 "behavior.value",
-                config.feature_dim(),
+                config.decision_feature_dim(),
                 units,
                 3,
                 config.value_bins,
@@ -249,7 +250,10 @@ pub fn build_training_graph(
     let mut graph = Graph::new();
     let model = BehaviorModel::new(&mut graph, config);
 
-    let imagined_feature = graph.input("imagined_feature", &[imagined_rows, config.feature_dim()]);
+    let imagined_feature = graph.input(
+        "imagined_feature",
+        &[imagined_rows, config.decision_feature_dim()],
+    );
     let action_target = graph.input("action_target", &[imagined_rows, config.action_count]);
     let imagined_weight = graph.input("imagined_weight", &[imagined_rows, 1]);
     let imagined_value_target =
@@ -277,7 +281,10 @@ pub fn build_training_graph(
         imagined_weight,
     );
 
-    let replay_feature = graph.input("replay_feature", &[replay_rows, config.feature_dim()]);
+    let replay_feature = graph.input(
+        "replay_feature",
+        &[replay_rows, config.decision_feature_dim()],
+    );
     let replay_weight = graph.input("replay_weight", &[replay_rows, 1]);
     let replay_target = graph.input("replay_value_target", &[replay_rows, config.value_bins]);
     let replay_slow_target = graph.input("replay_slow_target", &[replay_rows, config.value_bins]);
@@ -331,7 +338,7 @@ pub fn build_inference_graph(config: &DreamerConfig, batch: usize) -> Graph {
     assert!(batch > 0);
     let mut graph = Graph::new();
     let model = BehaviorModel::new(&mut graph, config);
-    let state = graph.input("feature", &[batch, config.feature_dim()]);
+    let state = graph.input("feature", &[batch, config.decision_feature_dim()]);
     let actor = model.actor.forward(&mut graph, state);
     let value = model.value.forward(&mut graph, state);
     graph.set_outputs(vec![actor, value]);
@@ -342,9 +349,31 @@ pub fn build_actor_inference_graph(config: &DreamerConfig, batch: usize) -> Grap
     config.validate();
     assert!(batch > 0);
     let mut graph = Graph::new();
+    let episodic_memory = (config.episodic_memory_slots > 0).then(|| {
+        EpisodicMemory::new(
+            &mut graph,
+            "world.episodic_memory",
+            config.episodic_memory_slots,
+            config.feature_dim(),
+        )
+    });
     let actor = actor_head(&mut graph, config);
     let state = graph.input("feature", &[batch, config.feature_dim()]);
-    let logits = actor.forward(&mut graph, state);
+    let episodic = (config.episodic_memory_slots > 0).then(|| {
+        let slots = config.episodic_memory_slots + 1;
+        let mem = graph.input("episodic_memory", &[batch, slots, EPISODIC_SUMMARY_DIM]);
+        let bias = graph.input("episodic_bias", &[batch, slots]);
+        (mem, bias)
+    });
+    let decision_state = augment_decision_state(
+        &mut graph,
+        episodic_memory.as_ref(),
+        state,
+        episodic,
+        batch,
+        config.feature_dim(),
+    );
+    let logits = actor.forward(&mut graph, decision_state);
     graph.set_outputs(vec![logits]);
     graph
 }
@@ -356,12 +385,12 @@ pub fn build_value_inference_graph(config: &DreamerConfig, batch: usize) -> Grap
     let value = MlpHead::new(
         &mut graph,
         "behavior.value",
-        config.feature_dim(),
+        config.decision_feature_dim(),
         config.network().units,
         3,
         config.value_bins,
     );
-    let state = graph.input("feature", &[batch, config.feature_dim()]);
+    let state = graph.input("feature", &[batch, config.decision_feature_dim()]);
     let logits = value.forward(&mut graph, state);
     graph.set_outputs(vec![logits]);
     graph
@@ -372,16 +401,38 @@ pub(crate) fn build_diagnostic_graph(config: &DreamerConfig, batch: usize) -> Gr
     config.validate();
     assert!(batch > 0);
     let mut graph = Graph::new();
+    let episodic_memory = (config.episodic_memory_slots > 0).then(|| {
+        EpisodicMemory::new(
+            &mut graph,
+            "world.episodic_memory",
+            config.episodic_memory_slots,
+            config.feature_dim(),
+        )
+    });
     let value = MlpHead::new(
         &mut graph,
         "behavior.value",
-        config.feature_dim(),
+        config.decision_feature_dim(),
         config.network().units,
         3,
         config.value_bins,
     );
     let state = graph.input("feature", &[batch, config.feature_dim()]);
-    let logits = value.forward(&mut graph, state);
+    let episodic = (config.episodic_memory_slots > 0).then(|| {
+        let slots = config.episodic_memory_slots + 1;
+        let mem = graph.input("episodic_memory", &[batch, slots, EPISODIC_SUMMARY_DIM]);
+        let bias = graph.input("episodic_bias", &[batch, slots]);
+        (mem, bias)
+    });
+    let decision_state = augment_decision_state(
+        &mut graph,
+        episodic_memory.as_ref(),
+        state,
+        episodic,
+        batch,
+        config.feature_dim(),
+    );
+    let logits = value.forward(&mut graph, decision_state);
     let bonus = if config.uses_disagreement() {
         let action = graph.input("action", &[batch, config.action_count]);
         let ensemble = super::exploration::Disagreement::new(&mut graph, config);
