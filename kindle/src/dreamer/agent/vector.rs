@@ -1198,8 +1198,13 @@ impl VectorDreamerAgent {
             VectorPerception::Learned(pixels) => {
                 self.core.acting.wait();
                 self.core.learner.replay.wait_device();
-                pixels.gpu_frames(&mut self.core.observe, &frames);
-                self.core.ingest_prepared(&metadata, None)
+                if self.core.learner.config.episodic_memory_slots > 0 {
+                    let summaries = pixels.gpu_frames_with_summary(&mut self.core.observe, &frames);
+                    self.core.ingest_prepared(&metadata, Some(&summaries))
+                } else {
+                    pixels.gpu_frames(&mut self.core.observe, &frames);
+                    self.core.ingest_prepared(&metadata, None)
+                }
             }
         };
         // GpuFrame's borrowed capture ownership ends on return. No data readback.

@@ -38,9 +38,10 @@ impl<'de> serde::Deserialize<'de> for ObservationKind {
             "rgb48" => Ok(Self::Rgb { side: 48 }),
             "rgb64" => Ok(Self::Rgb { side: 64 }),
             "rgb96" => Ok(Self::Rgb { side: 96 }),
+            "rgb128" => Ok(Self::Rgb { side: 128 }),
             _ => Err(serde::de::Error::unknown_variant(
                 &tag,
-                &["features", "rgb32", "rgb48", "rgb64", "rgb96"],
+                &["features", "rgb32", "rgb48", "rgb64", "rgb96", "rgb128"],
             )),
         }
     }
@@ -1569,5 +1570,19 @@ mod tests {
 
         hybrid.action_count -= 1;
         assert!(hybrid.check().unwrap_err().contains("action_count"));
+    }
+
+    #[test]
+    fn rgb128_and_episodic_config_serde_roundtrip() {
+        let mut config = DreamerConfig::tiny(3);
+        config.observation_kind = ObservationKind::rgb(128);
+        config.replay_compact_rgb = true;
+        config.rgb_token_proj_channels = Some(32);
+        config.episodic_memory_slots = 32;
+        assert!(config.check().is_ok());
+        let encoded = serde_json::to_vec(&config).unwrap();
+        let decoded: DreamerConfig = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, config);
+        assert_eq!(decoded.observation_kind, ObservationKind::rgb(128));
     }
 }

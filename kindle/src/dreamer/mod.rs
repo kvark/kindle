@@ -33,6 +33,8 @@ pub use agent::{
 pub use config::{
     DreamerConfig, LossScales, ModelSize, NetworkSize, ObservationKind, TrainingPrecision,
 };
+#[cfg(test)]
+pub(crate) use replay::summarize_observation;
 pub use replay::{FrameFlags, Reward};
 
 /// Upstream DreamerV3 revision used as the behavioral contract.
