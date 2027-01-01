@@ -2,13 +2,15 @@
 
 use meganeura::{Graph, graph::NodeId, nn};
 
+use super::action::ActionSpec;
 use super::behavior;
 use super::config::{DreamerConfig, ObservationKind};
 use super::exploration::Disagreement;
 use super::networks::{
     DREAMER_NORM_EPSILON, FeatureDecoder, LinearNorm, MlpHead, ObservationDecoder, Prior,
-    Representation, RssmCore, categorical_kl, feature, gumbel_sample, mixed_probabilities, scale,
-    slice_columns, straight_through_sample, sum, weighted_cross_entropy,
+    Representation, RssmCore, categorical_kl, concat_columns, feature, gumbel_sample,
+    mixed_probabilities, scale, slice_columns, straight_through_sample, sum,
+    weighted_cross_entropy,
 };
 #[cfg(test)]
 use crate::vision::{OBSERVATION_CHANNELS, OBSERVATION_GRID};
@@ -925,14 +927,14 @@ pub fn build_imagination_graph(config: &DreamerConfig) -> Graph {
         let logits = actor.forward(&mut graph, state);
         let uniforms = graph.input(
             &format!("action_uniforms_{time}"),
-            &[rows, config.action_count],
+            &[rows, config.action_dim()],
         );
-        let action = gumbel_sample(
+        let action = sample_action_spec(
             &mut graph,
+            &config.action_spec(),
             logits,
             uniforms,
             rows,
-            config.action_count,
             config.actor_unimix,
         );
         actions.push(action);
@@ -966,6 +968,49 @@ pub fn build_imagination_graph(config: &DreamerConfig) -> Graph {
     }
     graph.set_outputs(outputs);
     graph
+}
+
+/// Sample one-hot bins per categorical head in `spec` via Gumbel-max and
+/// concatenate them into a `[rows, spec.vector_dim()]` multi-head one-hot tensor.
+fn sample_action_spec(
+    graph: &mut Graph,
+    spec: &ActionSpec,
+    logits: NodeId,
+    uniforms: NodeId,
+    rows: usize,
+    unimix: f32,
+) -> NodeId {
+    if let Some(classes) = spec.is_single_discrete() {
+        return gumbel_sample(graph, logits, uniforms, rows, classes, unimix);
+    }
+    let total_dim = spec.vector_dim();
+    let mut col_offset = 0;
+    let mut acc: Option<(NodeId, usize)> = None;
+    for (heads, classes) in spec.head_groups() {
+        let width = heads * classes;
+        let group_logits = slice_columns(graph, logits, rows, total_dim, col_offset, width);
+        let group_logits = graph.reshape(group_logits, &[rows * heads, classes]);
+        let group_uniforms = slice_columns(graph, uniforms, rows, total_dim, col_offset, width);
+        let group_uniforms = graph.reshape(group_uniforms, &[rows * heads, classes]);
+        let sampled = gumbel_sample(
+            graph,
+            group_logits,
+            group_uniforms,
+            rows * heads,
+            classes,
+            unimix,
+        );
+        let sampled = graph.reshape(sampled, &[rows, width]);
+        acc = Some(match acc {
+            None => (sampled, width),
+            Some((prev, prev_width)) => (
+                concat_columns(graph, prev, sampled, rows, prev_width, width),
+                prev_width + width,
+            ),
+        });
+        col_offset += width;
+    }
+    acc.expect("non-empty ActionSpec").0
 }
 
 /// One posterior update used by the live actor and the sequential test reference.
@@ -1298,5 +1343,111 @@ mod tests {
             }
             assert!((f64::from(actual_loss[0]) - expected_loss).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn hybrid_action_spec_world_and_imagination_graphs_compile() {
+        use super::super::action::{ActionComponent, ActionSpec};
+
+        let spec = ActionSpec::new(vec![
+            ActionComponent::MultiBinary { count: 4 },
+            ActionComponent::Continuous { dims: 2, bins: 9 },
+            ActionComponent::SpatialPointer {
+                height: 4,
+                width: 4,
+            },
+            ActionComponent::Discrete { classes: 3 },
+        ]);
+        let mut config = DreamerConfig::tiny_with_action_spec(spec);
+        config.actor_critic_gradient = true;
+        config.disagreement_bonus = true;
+        config.intrinsic_reward_scale = 1.0;
+        let train = build_training_graph(&config, config.world_backprop_length);
+        let (train_plan, _) = meganeura::compile_training_graph(&train);
+        assert!(!train_plan.dispatches.is_empty());
+
+        let imagine = build_imagination_graph(&config);
+        let imagine_plan = meganeura::compile::compile(&imagine);
+        assert!(!imagine_plan.dispatches.is_empty());
+
+        let observe = build_observe_graph(&config, 1);
+        let observe_plan = meganeura::compile::compile(&observe);
+        assert!(!observe_plan.dispatches.is_empty());
+
+        let posterior = build_posterior_graph(&config);
+        let posterior_plan = meganeura::compile::compile(&posterior);
+        assert!(!posterior_plan.dispatches.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires GPU; exact parity for multi-head sample_action_spec"]
+    fn multi_head_sample_action_spec_matches_cpu_reference() {
+        use super::super::action::{ActionComponent, ActionSpec};
+        use super::super::runtime::build_session;
+        use meganeura::Mode;
+        use std::sync::Arc;
+
+        let spec = ActionSpec::new(vec![
+            ActionComponent::MultiBinary { count: 2 },
+            ActionComponent::Continuous { dims: 1, bins: 5 },
+            ActionComponent::FactoredPointer {
+                height: 2,
+                width: 2,
+            },
+        ]);
+        let rows = 8;
+        let total_dim = spec.vector_dim();
+        let unimix = 0.01f32;
+        let mut graph = Graph::new();
+        let logits = graph.input("logits", &[rows, total_dim]);
+        let uniforms = graph.input("uniforms", &[rows, total_dim]);
+        let sampled = sample_action_spec(&mut graph, &spec, logits, uniforms, rows, unimix);
+        graph.set_outputs(vec![sampled]);
+
+        let gpu = Arc::new(crate::init_gpu_context().unwrap());
+        let mut session = build_session(&graph, &gpu, Mode::Inference, false);
+        let logits_data: Vec<f32> = (0..rows * total_dim)
+            .map(|i| ((i as f32 * 0.53).sin()) * 2.0)
+            .collect();
+        let uniforms_data: Vec<f32> = (0..rows * total_dim)
+            .map(|i| 0.05 + 0.9 * (((i * 37 + 11) % 97) as f32 / 96.0))
+            .collect();
+        session.set_input("logits", &logits_data);
+        session.set_input("uniforms", &uniforms_data);
+        session.step();
+        session.wait();
+        let actual = session.read_output(rows * total_dim);
+
+        let mut expected = vec![0.0f32; rows * total_dim];
+        for r in 0..rows {
+            let mut offset = 0;
+            for (heads, classes) in spec.head_groups() {
+                for h in 0..heads {
+                    let start = r * total_dim + offset + h * classes;
+                    let slice = &logits_data[start..start + classes];
+                    let max_v = slice.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let exps: Vec<f32> = slice.iter().map(|&v| (v - max_v).exp()).collect();
+                    let sum_e: f32 = exps.iter().sum();
+                    let mut best_c = 0;
+                    let mut best_score = f32::NEG_INFINITY;
+                    for c in 0..classes {
+                        let p = (1.0 - unimix) * (exps[c] / sum_e) + unimix / classes as f32;
+                        let u = uniforms_data[start + c];
+                        let gumbel = -(-u.ln()).ln();
+                        let score = p.ln() + gumbel;
+                        if score > best_score {
+                            best_score = score;
+                            best_c = c;
+                        }
+                    }
+                    expected[start + best_c] = 1.0;
+                }
+                offset += heads * classes;
+            }
+        }
+        assert_eq!(
+            actual, expected,
+            "GPU sample_action_spec diverged from CPU reference"
+        );
     }
 }

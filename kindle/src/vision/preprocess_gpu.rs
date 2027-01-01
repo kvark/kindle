@@ -181,7 +181,7 @@ impl GpuPreprocessor {
     /// Learned RGB: one antialiased resize, channel-major values in
     /// [-0.5, 0.5]. No letterbox, ImageNet statistics or second upscale.
     pub fn rgb(gpu: Arc<gpu::Context>, streams: usize, side: usize) -> Self {
-        assert!(matches!(side, 32 | 48 | 64 | 96));
+        assert!(matches!(side, 32 | 48 | 64 | 96 | 128));
         let mut pixels = Self::new(gpu, streams, side, side);
         pixels.input = "observation";
         pixels.centered_rgb = true;

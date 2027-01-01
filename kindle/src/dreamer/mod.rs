@@ -6,6 +6,7 @@
 //! perception exception lives in [`crate::vision`].
 
 mod acting_gpu;
+mod action;
 mod agent;
 mod behavior;
 mod categorical_gpu;
@@ -24,6 +25,7 @@ mod runtime;
 mod uniform_gpu;
 mod world;
 
+pub use action::{ActionComponent, ActionIndices, ActionSpec, ActionValue, symlog_bin_centers};
 pub use agent::{
     ActionMode, BehaviorMetrics, DreamerAgent, DreamerCore, FeatureVectorAgent, LearnReport,
     LearnTiming, ModelProvenance, VectorDreamerAgent, WorldMetrics,
