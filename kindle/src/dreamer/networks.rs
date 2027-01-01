@@ -129,6 +129,7 @@ fn grouped_gru_update(
     gates: NodeId,
     batch: usize,
     blocks: usize,
+    multi_timescale: bool,
 ) -> NodeId {
     let deter_width = graph.node(deter).ty.shape[1];
     let block_deter = deter_width / blocks;
@@ -154,8 +155,23 @@ fn grouped_gru_update(
     let reset = graph.sigmoid(reset);
     let candidate = graph.mul(reset, candidate);
     let candidate = graph.tanh(candidate);
-    let minus_one = graph.constant(vec![-1.0; batch * deter_width], &[rows, block_deter]);
-    let update = graph.add(update, minus_one);
+    let update_bias = if multi_timescale && blocks > 1 {
+        // Chrono-spaced update gate biases from -1.0 (fast, ~2-step half-life)
+        // down to -4.5 (slow, ~63-step half-life) across RSSM blocks so cues
+        // survive horizons longer than truncated BPTT without extra parameters.
+        let mut bias = Vec::with_capacity(batch * deter_width);
+        for _ in 0..batch {
+            for b in 0..blocks {
+                let frac = b as f32 / (blocks - 1) as f32;
+                let value = -1.0 - 3.5 * frac;
+                bias.extend(std::iter::repeat_n(value, block_deter));
+            }
+        }
+        graph.constant(bias, &[rows, block_deter])
+    } else {
+        graph.constant(vec![-1.0; batch * deter_width], &[rows, block_deter])
+    };
+    let update = graph.add(update, update_bias);
     let update = graph.sigmoid(update);
     let updated = graph.mul(update, candidate);
     let ones = graph.constant(vec![1.0; batch * deter_width], &[rows, block_deter]);
@@ -340,6 +356,7 @@ pub(crate) struct RssmCore {
     stoch_width: usize,
     action_count: usize,
     blocks: usize,
+    multi_timescale: bool,
 }
 
 impl RssmCore {
@@ -391,6 +408,7 @@ impl RssmCore {
             stoch_width: size.stoch * size.classes,
             action_count: config.action_count,
             blocks: size.blocks,
+            multi_timescale: config.multi_timescale_gru,
         }
     }
 
@@ -424,7 +442,14 @@ impl RssmCore {
 
         // BlockLinear's [batch, block, reset/candidate/update, lane] layout
         // becomes a larger row axis, without copying individual block slices.
-        let result = grouped_gru_update(graph, deter, gates, batch, self.blocks);
+        let result = grouped_gru_update(
+            graph,
+            deter,
+            gates,
+            batch,
+            self.blocks,
+            self.multi_timescale,
+        );
         debug_assert_eq!(graph.node(result).ty.shape[1], self.deter);
         debug_assert_eq!(self.action_count, config_action_width(graph, action));
         result
@@ -595,8 +620,205 @@ impl SpatialAttentionPool {
     }
 }
 
+/// Shared per-token 1x1 channel projection `[batch, tokens, C] -> [batch, tokens * proj]`
+/// that keeps exact `(y, x)` spatial slots intact (zero global-average dilution
+/// of small objects) while bounding posterior width at higher resolutions.
+pub(crate) struct SpatialTokenProjector {
+    proj: LinearNorm,
+    tokens: usize,
+    in_channels: usize,
+    out_channels: usize,
+}
+
+impl SpatialTokenProjector {
+    pub(crate) fn new(
+        graph: &mut Graph,
+        prefix: &str,
+        tokens: usize,
+        in_channels: usize,
+        out_channels: usize,
+    ) -> Self {
+        Self {
+            proj: LinearNorm::new(graph, prefix, in_channels, out_channels),
+            tokens,
+            in_channels,
+            out_channels,
+        }
+    }
+
+    pub(crate) fn output_dim(&self) -> usize {
+        self.tokens * self.out_channels
+    }
+
+    pub(crate) fn forward(&self, graph: &mut Graph, encoded: NodeId, batch: usize) -> NodeId {
+        let flat = graph.reshape(encoded, &[batch * self.tokens, self.in_channels]);
+        let projected = self.proj.forward(graph, flat);
+        graph.reshape(projected, &[batch, self.output_dim()])
+    }
+}
+
+pub(crate) enum SpatialReducer {
+    Attention(SpatialAttentionPool),
+    TokenProjector(SpatialTokenProjector),
+}
+
+impl SpatialReducer {
+    fn output_dim(&self) -> usize {
+        match self {
+            Self::Attention(pool) => pool.output_dim(),
+            Self::TokenProjector(proj) => proj.output_dim(),
+        }
+    }
+
+    fn forward(&self, graph: &mut Graph, encoded: NodeId, batch: usize) -> NodeId {
+        match self {
+            Self::Attention(pool) => pool.forward(graph, encoded, batch),
+            Self::TokenProjector(proj) => proj.forward(graph, encoded, batch),
+        }
+    }
+}
+
+pub(crate) const EPISODIC_SUMMARY_DIM: usize = 48;
+pub(crate) const EPISODIC_QUERIES: usize = 4;
+pub(crate) const EPISODIC_KEY_DIM: usize = 32;
+pub(crate) const EPISODIC_READOUT_DIM: usize = EPISODIC_QUERIES * EPISODIC_KEY_DIM;
+
+/// O(1)-hop causal episodic key-value attention over past episode visual
+/// summaries `[batch, slots + 1, 48]` (where slot `slots` is a dedicated zero
+/// null slot with bias `0.0`), conditioned on the latent state `[deter, stoch]`.
+pub(crate) struct EpisodicMemory {
+    query_proj: nn::Linear,
+    query_norm: nn::RmsNorm,
+    key_proj: nn::Linear,
+    key_norm: nn::RmsNorm,
+    val_weight: NodeId,
+    slot_bias: NodeId,
+    out_norm: nn::RmsNorm,
+    slots_with_null: usize,
+    query_in_dim: usize,
+}
+
+impl EpisodicMemory {
+    pub(crate) fn new(graph: &mut Graph, prefix: &str, slots: usize, query_in_dim: usize) -> Self {
+        let slots_with_null = slots + 1;
+        Self {
+            query_proj: nn::Linear::new(
+                graph,
+                &format!("{prefix}.query"),
+                query_in_dim,
+                EPISODIC_QUERIES * EPISODIC_KEY_DIM,
+            ),
+            query_norm: nn::RmsNorm::new(
+                graph,
+                &format!("{prefix}.query.norm.weight"),
+                EPISODIC_KEY_DIM,
+                DREAMER_NORM_EPSILON,
+            ),
+            key_proj: nn::Linear::new(
+                graph,
+                &format!("{prefix}.key"),
+                EPISODIC_SUMMARY_DIM,
+                EPISODIC_KEY_DIM,
+            ),
+            key_norm: nn::RmsNorm::new(
+                graph,
+                &format!("{prefix}.key.norm.weight"),
+                EPISODIC_KEY_DIM,
+                DREAMER_NORM_EPSILON,
+            ),
+            val_weight: graph.parameter(
+                &format!("{prefix}.val.weight"),
+                &[EPISODIC_SUMMARY_DIM, EPISODIC_KEY_DIM],
+            ),
+            slot_bias: graph.parameter(
+                &format!("{prefix}.slot_bias"),
+                &[EPISODIC_QUERIES, slots_with_null],
+            ),
+            out_norm: nn::RmsNorm::new(
+                graph,
+                &format!("{prefix}.out.norm.weight"),
+                EPISODIC_READOUT_DIM,
+                DREAMER_NORM_EPSILON,
+            ),
+            slots_with_null,
+            query_in_dim,
+        }
+    }
+
+    pub(crate) fn forward(
+        &self,
+        graph: &mut Graph,
+        query_context: NodeId,
+        memory: NodeId,
+        memory_bias: NodeId,
+        batch: usize,
+    ) -> NodeId {
+        debug_assert_eq!(
+            graph.node(query_context).ty.shape,
+            [batch, self.query_in_dim]
+        );
+        let s = self.slots_with_null;
+        let q = self.query_proj.forward(graph, query_context);
+        let q = graph.reshape(q, &[batch * EPISODIC_QUERIES, EPISODIC_KEY_DIM]);
+        let q = self.query_norm.forward(graph, q);
+        let q = graph.reshape(q, &[batch, EPISODIC_QUERIES, EPISODIC_KEY_DIM]);
+
+        let mem_flat = graph.reshape(memory, &[batch * s, EPISODIC_SUMMARY_DIM]);
+        let k = self.key_proj.forward(graph, mem_flat);
+        let k = self.key_norm.forward(graph, k);
+        let k = graph.reshape(k, &[batch, s, EPISODIC_KEY_DIM]);
+        // Bias-free value projection keeps the zero null slot at exact zero.
+        let v = graph.matmul(mem_flat, self.val_weight);
+        let v = graph.reshape(v, &[batch, s, EPISODIC_KEY_DIM]);
+
+        // `[B, Q, D] x [B, S, D]^T -> [B, Q, S]`
+        let scores = graph.batch_matmul_bt(q, k);
+        let scores = graph.scale(scores, (EPISODIC_KEY_DIM as f32).sqrt().recip());
+        let scores = graph.reshape(scores, &[batch, EPISODIC_QUERIES * s]);
+        let slot_bias = graph.reshape(self.slot_bias, &[EPISODIC_QUERIES * s]);
+        let scores = graph.bias_add(scores, slot_bias);
+        let scores = graph.reshape(scores, &[batch, EPISODIC_QUERIES, s]);
+        let bias = graph.reshape(memory_bias, &[batch * s, 1]);
+        let bias = graph.broadcast_inner(bias, EPISODIC_QUERIES);
+        let bias = graph.reshape(bias, &[batch, s, EPISODIC_QUERIES]);
+        let bias = graph.transpose(bias);
+        let scores = graph.add(scores, bias);
+        let scores = graph.reshape(scores, &[batch * EPISODIC_QUERIES, s]);
+        let attn = graph.softmax(scores);
+        let attn = graph.reshape(attn, &[batch, EPISODIC_QUERIES, s]);
+        let readout = graph.batch_matmul(attn, v);
+        let readout = graph.reshape(readout, &[batch, EPISODIC_READOUT_DIM]);
+        self.out_norm.forward(graph, readout)
+    }
+}
+
+pub(crate) fn augment_decision_state(
+    graph: &mut Graph,
+    memory: Option<&EpisodicMemory>,
+    state: NodeId,
+    episodic: Option<(NodeId, NodeId)>,
+    batch: usize,
+    feature_dim: usize,
+) -> NodeId {
+    match (memory, episodic) {
+        (Some(memory), Some((mem_slots, mem_bias))) => {
+            let readout = memory.forward(graph, state, mem_slots, mem_bias, batch);
+            concat_columns(
+                graph,
+                state,
+                readout,
+                batch,
+                feature_dim,
+                EPISODIC_READOUT_DIM,
+            )
+        }
+        (None, None) => state,
+        _ => panic!("episodic memory inputs must match config.episodic_memory_slots"),
+    }
+}
+
 pub(crate) struct Posterior {
-    pool: Option<SpatialAttentionPool>,
+    reducer: Option<SpatialReducer>,
     hidden: LinearNorm,
     output: nn::Linear,
     encoded_dim: usize,
@@ -608,25 +830,35 @@ pub(crate) struct Posterior {
 impl Posterior {
     pub(crate) fn new(graph: &mut Graph, config: &DreamerConfig, encoded_dim: usize) -> Self {
         let size = config.network();
-        let pool = if config.observation_kind.is_rgb()
-            && let Some(queries) = config.rgb_attention_pool_queries
-        {
-            Some(SpatialAttentionPool::new(
-                graph,
-                "world.representation.posterior.pool",
-                config.rgb_spatial_tokens(),
-                queries,
-                config.rgb_encoded_channels(),
-            ))
+        let reducer = if config.observation_kind.is_rgb() {
+            if let Some(queries) = config.rgb_attention_pool_queries {
+                Some(SpatialReducer::Attention(SpatialAttentionPool::new(
+                    graph,
+                    "world.representation.posterior.pool",
+                    config.rgb_spatial_tokens(),
+                    queries,
+                    config.rgb_encoded_channels(),
+                )))
+            } else {
+                config.rgb_token_proj_channels.map(|proj| {
+                    SpatialReducer::TokenProjector(SpatialTokenProjector::new(
+                        graph,
+                        "world.representation.posterior.token_proj",
+                        config.rgb_spatial_tokens(),
+                        config.rgb_encoded_channels(),
+                        proj,
+                    ))
+                })
+            }
         } else {
             None
         };
-        let posterior_in_dim = pool
+        let posterior_in_dim = reducer
             .as_ref()
-            .map_or(encoded_dim, SpatialAttentionPool::output_dim);
+            .map_or(encoded_dim, SpatialReducer::output_dim);
         debug_assert_eq!(posterior_in_dim, config.posterior_encoded_dim());
         Self {
-            pool,
+            reducer,
             hidden: LinearNorm::new(
                 graph,
                 "world.representation.posterior.obs0",
@@ -653,8 +885,8 @@ impl Posterior {
         encoded: NodeId,
         batch: usize,
     ) -> NodeId {
-        let pooled = match &self.pool {
-            Some(pool) => pool.forward(graph, encoded, batch),
+        let pooled = match &self.reducer {
+            Some(reducer) => reducer.forward(graph, encoded, batch),
             None => encoded,
         };
         let value = concat_columns(graph, deter, pooled, batch, self.deter, self.encoded_dim);
@@ -1317,6 +1549,40 @@ mod block_matmul_tests {
     }
 
     #[test]
+    fn rgb128_token_projector_bounds_posterior_width_and_compiles() {
+        let mut config = DreamerConfig::tiny(4);
+        config.observation_kind = ObservationKind::rgb(128);
+        config.replay_compact_rgb = true;
+        config.loss_scales.reconstruction = 0.0;
+        config.loss_scales.future_prediction = 500.0;
+        config.cdp_centered = true;
+        config.cdp_spatial = true;
+        config.cdp_target_ema_rate = Some(0.002);
+        config.rgb_token_proj_channels = Some(32);
+        config.multi_timescale_gru = true;
+        config.validate();
+
+        assert_eq!(config.rgb_spatial_tokens(), 64);
+        assert_eq!(config.posterior_encoded_dim(), 64 * 32);
+        let graph =
+            crate::dreamer::world::build_training_graph(&config, config.world_backprop_length);
+        let obs0 = graph
+            .nodes()
+            .iter()
+            .find_map(|n| match &n.op {
+                Op::Parameter { name } if name == "world.representation.posterior.obs0.weight" => {
+                    Some(n.ty.shape.as_slice())
+                }
+                _ => None,
+            })
+            .expect("posterior obs0 weight");
+        let size = config.network();
+        assert_eq!(obs0, [size.deter + 64 * 32, size.hidden]);
+        let (plan, _) = meganeura::compile_training_graph(&graph);
+        assert!(!plan.dispatches.is_empty());
+    }
+
+    #[test]
     #[ignore = "requires GPU; exact F64 forward and gradient parity for SpatialAttentionPool"]
     fn spatial_attention_pool_matches_f64_forward_and_gradients() {
         let (batch, tokens, queries_count, channels) = (3, 9, 4, 8);
@@ -1464,6 +1730,263 @@ mod block_matmul_tests {
                 (f64::from(grad_encoded[i]) - num).abs() < 1e-5,
                 "encoded grad[{i}]: actual={} expected={num}",
                 grad_encoded[i]
+            );
+        }
+    }
+
+    #[test]
+    fn episodic_memory_world_and_observe_graphs_compile() {
+        let mut config = DreamerConfig::tiny(3);
+        config.observation_kind = ObservationKind::rgb(64);
+        config.replay_compact_rgb = true;
+        config.replay_context = 3;
+        config.episodic_memory_slots = 16;
+        config.validate();
+
+        let train =
+            crate::dreamer::world::build_training_graph(&config, config.world_backprop_length);
+        let reward_w = train
+            .nodes()
+            .iter()
+            .find_map(|n| match &n.op {
+                Op::Parameter { name } if name == "world.reward.layer0.weight" => {
+                    Some(n.ty.shape.as_slice())
+                }
+                _ => None,
+            })
+            .expect("world reward layer0 weight");
+        let size = config.network();
+        assert_eq!(
+            reward_w,
+            [
+                config.feature_dim() + EPISODIC_READOUT_DIM + size.units,
+                size.units
+            ]
+        );
+        let (train_plan, _) = meganeura::compile_training_graph(&train);
+        assert!(!train_plan.dispatches.is_empty());
+
+        for g in [
+            crate::dreamer::world::build_posterior_graph(&config),
+            crate::dreamer::world::build_replay_prefix_graph(&config),
+            crate::dreamer::world::build_observe_graph(&config, 1),
+            crate::dreamer::world::build_imagination_graph(&config),
+            crate::dreamer::behavior::build_actor_inference_graph(&config, 1),
+        ] {
+            let plan = meganeura::compile::compile(&g);
+            assert!(!plan.dispatches.is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires GPU; exact F64 forward and gradient parity for EpisodicMemory"]
+    fn episodic_memory_matches_f64_forward_and_gradients() {
+        let (batch, slots, query_in_dim) = (2, 4, 10);
+        let slots_with_null = slots + 1;
+        let mut graph = Graph::new();
+        let query_ctx = graph.parameter("probe.query_ctx", &[batch, query_in_dim]);
+        let memory = graph.parameter(
+            "probe.memory",
+            &[batch, slots_with_null, EPISODIC_SUMMARY_DIM],
+        );
+        let bias = graph.input("probe.bias", &[batch, slots_with_null]);
+        let mem = EpisodicMemory::new(&mut graph, "probe.mem", slots, query_in_dim);
+        let out = mem.forward(&mut graph, query_ctx, memory, bias, batch);
+        let target = graph.input("probe.target", &[batch, EPISODIC_READOUT_DIM]);
+        let prod = graph.mul(out, target);
+        let loss = graph.mean_all(prod);
+        graph.set_outputs(vec![loss, out]);
+
+        let gpu = std::sync::Arc::new(crate::init_gpu_context().unwrap());
+        let mut session =
+            crate::dreamer::runtime::build_session(&graph, &gpu, Mode::Training, false);
+
+        let make_vec = |len: usize, seed: f32| -> Vec<f32> {
+            (0..len)
+                .map(|i| ((i as f32 * 0.27 + seed).sin()) * 0.4)
+                .collect()
+        };
+        let qctx_v = make_vec(batch * query_in_dim, 0.2);
+        let mut mem_v = make_vec(batch * slots_with_null * EPISODIC_SUMMARY_DIM, 0.9);
+        // Zero out the null slot (index `slots`) in each batch row.
+        for b in 0..batch {
+            let off = (b * slots_with_null + slots) * EPISODIC_SUMMARY_DIM;
+            mem_v[off..off + EPISODIC_SUMMARY_DIM].fill(0.0);
+        }
+        // Row 0: 2 filled slots + 2 masked + null; Row 1: 0 filled + 4 masked + null.
+        let bias_v = vec![
+            0.0, 0.0, -1.0e4, -1.0e4, 0.0, -1.0e4, -1.0e4, -1.0e4, -1.0e4, 0.0,
+        ];
+        let qw_v = make_vec(query_in_dim * EPISODIC_READOUT_DIM, 1.4);
+        let qb_v = make_vec(EPISODIC_READOUT_DIM, 2.1);
+        let qn_v: Vec<f32> = (0..EPISODIC_KEY_DIM)
+            .map(|i| 0.7 + 0.02 * i as f32)
+            .collect();
+        let kw_v = make_vec(EPISODIC_SUMMARY_DIM * EPISODIC_KEY_DIM, 3.3);
+        let kb_v = make_vec(EPISODIC_KEY_DIM, 4.2);
+        let kn_v: Vec<f32> = (0..EPISODIC_KEY_DIM)
+            .map(|i| 0.9 + 0.01 * i as f32)
+            .collect();
+        let vw_v = make_vec(EPISODIC_SUMMARY_DIM * EPISODIC_KEY_DIM, 5.1);
+        let sb_v = make_vec(EPISODIC_QUERIES * slots_with_null, 5.8);
+        let on_v: Vec<f32> = (0..EPISODIC_READOUT_DIM)
+            .map(|i| 0.8 + 0.005 * i as f32)
+            .collect();
+        let target_v = make_vec(batch * EPISODIC_READOUT_DIM, 7.2);
+
+        session.set_parameter("probe.query_ctx", &qctx_v);
+        session.set_parameter("probe.memory", &mem_v);
+        session.set_input("probe.bias", &bias_v);
+        session.set_parameter("probe.mem.query.weight", &qw_v);
+        session.set_parameter("probe.mem.query.bias", &qb_v);
+        session.set_parameter("probe.mem.query.norm.weight", &qn_v);
+        session.set_parameter("probe.mem.key.weight", &kw_v);
+        session.set_parameter("probe.mem.key.bias", &kb_v);
+        session.set_parameter("probe.mem.key.norm.weight", &kn_v);
+        session.set_parameter("probe.mem.val.weight", &vw_v);
+        session.set_parameter("probe.mem.slot_bias", &sb_v);
+        session.set_parameter("probe.mem.out.norm.weight", &on_v);
+        session.set_input("probe.target", &target_v);
+        session.step();
+        session.wait();
+
+        let mut actual_loss = [0.0f32];
+        let mut actual_out = vec![0.0f32; batch * EPISODIC_READOUT_DIM];
+        let mut grad_qctx = vec![0.0f32; qctx_v.len()];
+        let mut grad_val_w = vec![0.0f32; vw_v.len()];
+        session.read_output_by_index(0, &mut actual_loss);
+        session.read_output_by_index(1, &mut actual_out);
+        session.read_param_grad("probe.query_ctx", &mut grad_qctx);
+        session.read_param_grad("probe.mem.val.weight", &mut grad_val_w);
+
+        let eval_f64 = |qctx: &[f64], vw: &[f64]| -> (f64, Vec<f64>) {
+            let scale = 1.0 / (EPISODIC_KEY_DIM as f64).sqrt();
+            let mut out = vec![0.0f64; batch * EPISODIC_READOUT_DIM];
+            for b in 0..batch {
+                // Queries: [Q, D]
+                let mut q_mat = vec![0.0f64; EPISODIC_QUERIES * EPISODIC_KEY_DIM];
+                for q in 0..EPISODIC_QUERIES {
+                    let mut raw = vec![0.0f64; EPISODIC_KEY_DIM];
+                    for (d, slot) in raw.iter_mut().enumerate().take(EPISODIC_KEY_DIM) {
+                        let col = q * EPISODIC_KEY_DIM + d;
+                        let mut s = f64::from(qb_v[col]);
+                        for i in 0..query_in_dim {
+                            s += qctx[b * query_in_dim + i]
+                                * f64::from(qw_v[i * EPISODIC_READOUT_DIM + col]);
+                        }
+                        *slot = s;
+                    }
+                    let ms = raw.iter().map(|v| v * v).sum::<f64>() / EPISODIC_KEY_DIM as f64;
+                    let inv_rms = 1.0 / (ms + f64::from(DREAMER_NORM_EPSILON)).sqrt();
+                    for d in 0..EPISODIC_KEY_DIM {
+                        q_mat[q * EPISODIC_KEY_DIM + d] = raw[d] * inv_rms * f64::from(qn_v[d]);
+                    }
+                }
+                // Keys and values: [S, D]
+                let mut k_mat = vec![0.0f64; slots_with_null * EPISODIC_KEY_DIM];
+                let mut v_mat = vec![0.0f64; slots_with_null * EPISODIC_KEY_DIM];
+                for s in 0..slots_with_null {
+                    let m_off = (b * slots_with_null + s) * EPISODIC_SUMMARY_DIM;
+                    let mut k_raw = vec![0.0f64; EPISODIC_KEY_DIM];
+                    for d in 0..EPISODIC_KEY_DIM {
+                        let mut ks = f64::from(kb_v[d]);
+                        let mut vs = 0.0;
+                        for i in 0..EPISODIC_SUMMARY_DIM {
+                            let mv = f64::from(mem_v[m_off + i]);
+                            ks += mv * f64::from(kw_v[i * EPISODIC_KEY_DIM + d]);
+                            vs += mv * vw[i * EPISODIC_KEY_DIM + d];
+                        }
+                        k_raw[d] = ks;
+                        v_mat[s * EPISODIC_KEY_DIM + d] = vs;
+                    }
+                    let ms = k_raw.iter().map(|v| v * v).sum::<f64>() / EPISODIC_KEY_DIM as f64;
+                    let inv_rms = 1.0 / (ms + f64::from(DREAMER_NORM_EPSILON)).sqrt();
+                    for d in 0..EPISODIC_KEY_DIM {
+                        k_mat[s * EPISODIC_KEY_DIM + d] = k_raw[d] * inv_rms * f64::from(kn_v[d]);
+                    }
+                }
+                // Attention + output RmsNorm
+                let mut raw_out = vec![0.0f64; EPISODIC_READOUT_DIM];
+                for q in 0..EPISODIC_QUERIES {
+                    let mut logits = vec![0.0f64; slots_with_null];
+                    let mut max_l = f64::NEG_INFINITY;
+                    for s in 0..slots_with_null {
+                        let mut dot = 0.0;
+                        for d in 0..EPISODIC_KEY_DIM {
+                            dot +=
+                                q_mat[q * EPISODIC_KEY_DIM + d] * k_mat[s * EPISODIC_KEY_DIM + d];
+                        }
+                        logits[s] = dot * scale
+                            + f64::from(sb_v[q * slots_with_null + s])
+                            + f64::from(bias_v[b * slots_with_null + s]);
+                        max_l = max_l.max(logits[s]);
+                    }
+                    let exps: Vec<f64> = logits.iter().map(|&l| (l - max_l).exp()).collect();
+                    let sum_e: f64 = exps.iter().sum();
+                    for d in 0..EPISODIC_KEY_DIM {
+                        let mut acc = 0.0;
+                        for s in 0..slots_with_null {
+                            acc += (exps[s] / sum_e) * v_mat[s * EPISODIC_KEY_DIM + d];
+                        }
+                        raw_out[q * EPISODIC_KEY_DIM + d] = acc;
+                    }
+                }
+                let ms = raw_out.iter().map(|v| v * v).sum::<f64>() / EPISODIC_READOUT_DIM as f64;
+                let inv_rms = 1.0 / (ms + f64::from(DREAMER_NORM_EPSILON)).sqrt();
+                for i in 0..EPISODIC_READOUT_DIM {
+                    out[b * EPISODIC_READOUT_DIM + i] = raw_out[i] * inv_rms * f64::from(on_v[i]);
+                }
+            }
+            let loss = out
+                .iter()
+                .zip(&target_v)
+                .map(|(&o, &t)| o * f64::from(t))
+                .sum::<f64>()
+                / out.len() as f64;
+            (loss, out)
+        };
+
+        let mut qctx_f64: Vec<f64> = qctx_v.iter().map(|&v| f64::from(v)).collect();
+        let mut vw_f64: Vec<f64> = vw_v.iter().map(|&v| f64::from(v)).collect();
+        let (exp_loss, exp_out) = eval_f64(&qctx_f64, &vw_f64);
+        assert!(
+            (f64::from(actual_loss[0]) - exp_loss).abs() < 1e-6,
+            "loss: actual={} expected={exp_loss}",
+            actual_loss[0]
+        );
+        for (idx, (&a, &e)) in actual_out.iter().zip(&exp_out).enumerate() {
+            assert!(
+                (f64::from(a) - e).abs() < 1e-5,
+                "out[{idx}]: actual={a} expected={e}"
+            );
+        }
+        let eps = 1e-6;
+        for i in 0..qctx_f64.len() {
+            let orig = qctx_f64[i];
+            qctx_f64[i] = orig + eps;
+            let (lp, _) = eval_f64(&qctx_f64, &vw_f64);
+            qctx_f64[i] = orig - eps;
+            let (lm, _) = eval_f64(&qctx_f64, &vw_f64);
+            qctx_f64[i] = orig;
+            let num = (lp - lm) / (2.0 * eps);
+            assert!(
+                (f64::from(grad_qctx[i]) - num).abs() < 1e-5,
+                "query_ctx grad[{i}]: actual={} expected={num}",
+                grad_qctx[i]
+            );
+        }
+        for i in (0..vw_f64.len()).step_by(31) {
+            let orig = vw_f64[i];
+            vw_f64[i] = orig + eps;
+            let (lp, _) = eval_f64(&qctx_f64, &vw_f64);
+            vw_f64[i] = orig - eps;
+            let (lm, _) = eval_f64(&qctx_f64, &vw_f64);
+            vw_f64[i] = orig;
+            let num = (lp - lm) / (2.0 * eps);
+            assert!(
+                (f64::from(grad_val_w[i]) - num).abs() < 1e-5,
+                "val.weight grad[{i}]: actual={} expected={num}",
+                grad_val_w[i]
             );
         }
     }

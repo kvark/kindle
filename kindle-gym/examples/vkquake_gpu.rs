@@ -42,14 +42,30 @@ mod native {
         /// Optional learned spatial attention-pool query count (bounds posterior width at 96/128).
         #[arg(long)]
         attention_pool: Option<usize>,
+        /// Optional shared per-token 1x1 channel projection width (preserves exact (y, x) slots at 128x128).
+        #[arg(long)]
+        token_proj: Option<usize>,
+        /// Number of O(1)-hop causal episodic memory slots (0 disables).
+        #[arg(long, default_value_t = 0)]
+        episodic_memory: usize,
+        /// Optional live-RGB checkpoint directory to restore before play/evaluation.
+        #[arg(long)]
+        resume: Option<PathBuf>,
+        /// Save intermediate checkpoints every N agent decisions (0 disables).
+        #[arg(long, default_value_t = 0)]
+        checkpoint_every: usize,
+        /// Soft-reset episode after N consecutive decisions with < 16 units movement (0 disables).
+        #[arg(long, default_value_t = 0)]
+        stuck_steps: usize,
         /// Replay train ratio (updates per batch_size*batch_length actions).
         #[arg(long, default_value_t = 32.0)]
         train_ratio: f32,
         /// Intrinsic latent disagreement exploration scale (0 disables ensemble).
         #[arg(long, default_value_t = 0.0)]
         disagreement_scale: f32,
-        /// Use composable hybrid FPS ActionSpec: MultiBinary(5) [W,S,A,D,Space]
-        /// + Discrete(3) [turn-left, straight, turn-right] instead of 7-key discrete.
+        /// Use composable hybrid FPS ActionSpec: mutually-exclusive
+        /// forward/back (`Discrete(3)`), strafe (`Discrete(3)`), turn
+        /// (`Discrete(3)`), plus simultaneous attack (`MultiBinary(1)`).
         #[arg(long)]
         hybrid_actions: bool,
         /// Engine frames per agent decision (4 at 60 Hz = 15 Hz decision rate).
@@ -352,8 +368,10 @@ mod native {
         let mut result = File::create_new(root.join("frames.jsonl"))?;
         let action_spec = if args.hybrid_actions {
             ActionSpec::new(vec![
-                ActionComponent::MultiBinary { count: 5 }, // W, S, A, D, Space
-                ActionComponent::Discrete { classes: 3 },  // Left, Straight, Right
+                ActionComponent::Discrete { classes: 3 }, // Back(S), Idle, Forward(W)
+                ActionComponent::Discrete { classes: 3 }, // StrafeLeft(A), Idle, StrafeRight(D)
+                ActionComponent::Discrete { classes: 3 }, // TurnLeft, Straight, TurnRight
+                ActionComponent::MultiBinary { count: 1 }, // Attack(Space)
             ])
         } else {
             ActionSpec::discrete(7)
@@ -376,6 +394,8 @@ mod native {
         if args.live_rgb {
             config.observation_kind = ObservationKind::rgb(args.image_size);
             config.rgb_attention_pool_queries = args.attention_pool;
+            config.rgb_token_proj_channels = args.token_proj;
+            config.episodic_memory_slots = args.episodic_memory;
             config.replay_compact_rgb = true;
             config.batch_size = if args.tiny_world { 2 } else { 16 };
             config.batch_length = if args.tiny_world { 4 } else { 16 };
@@ -401,7 +421,17 @@ mod native {
                 config.world_backprop_length = 8;
             }
         }
-        let mut agent = if args.live_rgb {
+        let mut agent = if let Some(checkpoint) = &args.resume {
+            if args.live_rgb {
+                DreamerAgent::restore_rgb(checkpoint)?
+            } else {
+                let encoder = args
+                    .encoder
+                    .as_ref()
+                    .ok_or("pass --encoder <PATH> or --live-rgb with --resume")?;
+                DreamerAgent::restore(checkpoint, encoder)?
+            }
+        } else if args.live_rgb {
             DreamerAgent::learned_rgb(config)?
         } else {
             let encoder = args
@@ -502,6 +532,7 @@ mod native {
             .as_ref()
             .map(|_| PoseReader::new(pose_shm.clone()));
         let mut rng = StdRng::seed_from_u64(args.seed ^ 0x9e37_79b9_7f4a_7c15);
+        let action_spec = agent.core().config().action_spec();
         let zero_logits = vec![0.0_f32; action_spec.vector_dim()];
 
         let started = Instant::now();
@@ -518,6 +549,9 @@ mod native {
         let mut ep_max_dist = 0.0_f32;
         let mut ep_cells = 0usize;
         let mut ep_step = 0usize;
+        let mut stuck_anchor: Option<(f32, f32)> = None;
+        let mut stuck_counter = 0usize;
+        let mut stuck_resets = 0usize;
         let mut total_reward = 0.0_f64;
         let mut episode_summaries: Vec<serde_json::Value> = Vec::new();
         let mut need_first = true;
@@ -580,17 +614,31 @@ mod native {
                 if saw_alive && !need_first && p.health <= 0.0 {
                     died = true;
                 }
+                if args.stuck_steps > 0 && !need_first {
+                    let (ax, ay) = *stuck_anchor.get_or_insert((p.x, p.y));
+                    if (p.x - ax).hypot(p.y - ay) >= 16.0 {
+                        stuck_anchor = Some((p.x, p.y));
+                        stuck_counter = 0;
+                    } else {
+                        stuck_counter += 1;
+                    }
+                }
             }
+            let hit_stuck = args.stuck_steps > 0
+                && !need_first
+                && stuck_counter >= args.stuck_steps
+                && step < args.steps;
             let hit_episode_limit = args.episode_steps > 0
                 && !need_first
                 && ep_step >= args.episode_steps
                 && step < args.steps;
-            let reset_now = (hit_episode_limit || died) && step < args.steps;
+            let reset_now = (hit_episode_limit || died || hit_stuck) && step < args.steps;
             let is_last = step == args.steps || reset_now;
             let boundary = FrameFlags {
                 is_first: need_first,
                 is_last,
                 is_terminal: died && !need_first,
+                is_demo: false,
             };
             let acting = Instant::now();
             agent.observe_gpu(
@@ -618,6 +666,9 @@ mod native {
                 break;
             }
             if reset_now {
+                if hit_stuck && !died {
+                    stuck_resets += 1;
+                }
                 release_all(&x11_input, &mut held_keys);
                 episode_summaries.push(json!({
                     "episode": episode_summaries.len(),
@@ -627,9 +678,10 @@ mod native {
                     "kills": ep_kills,
                     "max_dist": ep_max_dist,
                     "died": died,
+                    "stuck": hit_stuck,
                 }));
                 eprintln!(
-                    "ep={} step={step}/{} updates={} cells={} kills={} max_dist={:.1} died={died} total_unique_cells={}",
+                    "ep={} step={step}/{} updates={} cells={} kills={} max_dist={:.1} died={died} stuck={hit_stuck} total_unique_cells={}",
                     episode_summaries.len(),
                     args.steps,
                     agent.core().learner_step(),
@@ -663,6 +715,8 @@ mod native {
                 ep_max_dist = 0.0;
                 ep_cells = 0;
                 ep_step = 0;
+                stuck_anchor = None;
+                stuck_counter = 0;
                 need_first = true;
                 continue;
             }
@@ -687,18 +741,33 @@ mod native {
                     agent.act_multi(ActionMode::Sample, None)
                 };
                 let decoded = action_spec.decode(&indices);
-                if let [ActionValue::MultiBinary(bits), ActionValue::Discrete(turn)] =
-                    decoded.as_slice()
-                {
-                    // bits: [W, S, A, D, Space] -> keys [0, 1, 2, 3, 6]
-                    desired_keys[0] = bits[0];
-                    desired_keys[1] = bits[1];
-                    desired_keys[2] = bits[2];
-                    desired_keys[3] = bits[3];
-                    desired_keys[6] = bits[4];
-                    // turn: 0=Left(4), 1=Straight, 2=Right(5)
-                    desired_keys[4] = *turn == 0;
-                    desired_keys[5] = *turn == 2;
+                match decoded.as_slice() {
+                    [
+                        ActionValue::Discrete(move_fb),
+                        ActionValue::Discrete(strafe),
+                        ActionValue::Discrete(turn),
+                        ActionValue::MultiBinary(attack),
+                    ] => {
+                        // keys: 0=w, 1=s, 2=a, 3=d, 4=Left, 5=Right, 6=space
+                        desired_keys[0] = *move_fb == 2;
+                        desired_keys[1] = *move_fb == 0;
+                        desired_keys[2] = *strafe == 0;
+                        desired_keys[3] = *strafe == 2;
+                        desired_keys[4] = *turn == 0;
+                        desired_keys[5] = *turn == 2;
+                        desired_keys[6] = attack[0];
+                    }
+                    [ActionValue::MultiBinary(bits), ActionValue::Discrete(turn)] => {
+                        // Legacy MultiBinary(5) [W, S, A, D, Space] + Discrete(3) turn
+                        desired_keys[0] = bits[0];
+                        desired_keys[1] = bits[1];
+                        desired_keys[2] = bits[2];
+                        desired_keys[3] = bits[3];
+                        desired_keys[6] = bits[4];
+                        desired_keys[4] = *turn == 0;
+                        desired_keys[5] = *turn == 2;
+                    }
+                    _ => panic!("unexpected hybrid FPS ActionSpec layout"),
                 }
                 json!(indices.as_u16_slice())
             } else {
@@ -740,6 +809,14 @@ mod native {
                     report.world.total_loss.is_finite() && report.behavior.total_loss.is_finite()
                 );
                 update_ms.push(report.timing.total_seconds * 1_000.0);
+            }
+            if args.learn
+                && !args.random_policy
+                && args.checkpoint_every > 0
+                && step > 0
+                && step.is_multiple_of(args.checkpoint_every)
+            {
+                agent.save_checkpoint(root.join(format!("step_{step}")))?;
             }
             let memory = agent.core().gpu_memory_budget();
             assert!(memory.budget_bytes.saturating_sub(memory.usage_bytes) >= 2 << 30);
@@ -797,6 +874,9 @@ mod native {
             "live_rgb": args.live_rgb,
             "image_size": args.image_size,
             "attention_pool": args.attention_pool,
+            "token_proj": args.token_proj,
+            "episodic_memory": args.episodic_memory,
+            "resumed_from": args.resume.as_ref().map(|p| p.display().to_string()),
             "hybrid_actions": args.hybrid_actions,
             "action_repeat": args.action_repeat,
             "random_policy": args.random_policy,
@@ -814,6 +894,7 @@ mod native {
             "diagnostic_pixel_readbacks": usize::from(args.snapshot_at.is_some_and(|step| step <= args.steps)),
             "live_feature_readbacks": 0,
             "reward_adapter": args.pose_env.is_some(),
+            "stuck_resets": stuck_resets,
             "total_reward": total_reward,
             "total_kills": total_kills,
             "total_unique_cells": all_visited_cells.len(),

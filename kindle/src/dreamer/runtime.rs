@@ -115,6 +115,21 @@ pub(crate) fn initialize_d3(session: &mut Session, graph: &Graph, seed: u64) {
             .unwrap_or_else(|| panic!("parameter {name} missing from source graph"));
         let values = if name.ends_with(".norm.weight") {
             vec![1.0; size]
+        } else if name.ends_with(".slot_bias") && shape.len() == 2 {
+            // ALiBi-style multi-scale temporal slopes across episodic query heads
+            // (early landmarks, mid-horizon, pure content, recent landmarks) so
+            // heads break uniform-average dilution from step 0 while remaining
+            // fully trainable. Null slot (final column) stays at 0.0.
+            let (heads, slots_with_null) = (shape[0], shape[1]);
+            let slopes = [-0.6_f32, -0.15, 0.0, 0.3];
+            let mut bias = vec![0.0_f32; size];
+            for h in 0..heads {
+                let slope = slopes[h % slopes.len()];
+                for s in 0..slots_with_null.saturating_sub(1) {
+                    bias[h * slots_with_null + s] = slope * s as f32;
+                }
+            }
+            bias
         } else if name.ends_with(".bias") {
             vec![0.0; size]
         } else if name == "world.reward.out.weight"

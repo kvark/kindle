@@ -11,6 +11,7 @@ use crate::vision::{
 struct LiveStream {
     policy_rng: StdRng,
     posterior_rng: StdRng,
+    episodic_ring: EpisodicRing,
     active: bool,
     needs_reset: bool,
     pending_action: Option<ActionIndices>,
@@ -130,6 +131,9 @@ impl VectorCore {
             &mut learner.world_train
         };
         share_matching(world_source, &mut observe, "world.");
+        if config.episodic_memory_slots > 0 {
+            share_matching(world_source, &mut policy, "world.episodic_memory.");
+        }
         let policy_source = if use_ema_acting && config.policy_ema_rate.is_some() {
             &mut learner.policy_live
         } else {
@@ -155,6 +159,7 @@ impl VectorCore {
                 LiveStream {
                     policy_rng: rngs.policy,
                     posterior_rng: rngs.live_posterior,
+                    episodic_ring: EpisodicRing::new(config.episodic_memory_slots),
                     active: false,
                     needs_reset: false,
                     pending_action: None,
@@ -235,8 +240,22 @@ impl VectorCore {
         for (id, observation, _, _) in &arrivals {
             observations[id * width..(id + 1) * width].copy_from_slice(observation.as_slice());
         }
+        let use_episodic = self.learner.config.episodic_memory_slots > 0;
+        let summaries = use_episodic.then(|| {
+            let mut list = vec![None; self.streams.len()];
+            for (id, observation, _, _) in &arrivals {
+                list[*id] = Some(summarize_observation(
+                    observation.as_slice(),
+                    &self.learner.config,
+                ));
+            }
+            list
+        });
         self.observe.set_input("observation", &observations);
-        self.ingest_prepared(&arrivals.iter().map(|a| (a.0, a.2, a.3)).collect::<Vec<_>>())
+        self.ingest_prepared(
+            &arrivals.iter().map(|a| (a.0, a.2, a.3)).collect::<Vec<_>>(),
+            summaries.as_deref(),
+        )
     }
 
     #[cfg(test)]
@@ -263,6 +282,7 @@ impl VectorCore {
         &mut self,
         perception: &LeVJepaPerception,
         arrivals: &[(usize, FrameFlags, Reward)],
+        summaries: Option<&[Option<[f32; EPISODIC_SUMMARY_DIM]>]>,
     ) -> Vec<Reward> {
         if arrivals.is_empty() {
             return Vec::new();
@@ -272,10 +292,14 @@ impl VectorCore {
             target: (&self.observe, "observation"),
             target_offset_bytes: 0,
         }]);
-        self.ingest_prepared(arrivals)
+        self.ingest_prepared(arrivals, summaries)
     }
 
-    fn ingest_prepared(&mut self, arrivals: &[(usize, FrameFlags, Reward)]) -> Vec<Reward> {
+    fn ingest_prepared(
+        &mut self,
+        arrivals: &[(usize, FrameFlags, Reward)],
+        summaries: Option<&[Option<[f32; EPISODIC_SUMMARY_DIM]>]>,
+    ) -> Vec<Reward> {
         self.check_arrivals(arrivals.iter().copied());
         let config = &self.learner.config;
         let size = config.network();
@@ -325,6 +349,30 @@ impl VectorCore {
             &draws,
             ActionMode::Sample,
         );
+        let episodic_slots = config.episodic_memory_slots;
+        if episodic_slots > 0 {
+            let slots_with_null = episodic_slots + 1;
+            let mem_width = slots_with_null * EPISODIC_SUMMARY_DIM;
+            let mut mem = vec![0.0; rows * mem_width];
+            let mut bias = vec![0.0; rows * slots_with_null];
+            for &(id, flags, _) in arrivals {
+                if flags.is_first {
+                    self.streams[id].episodic_ring.clear();
+                }
+                if let Some(summary) = summaries.and_then(|s| s[id]) {
+                    self.streams[id].episodic_ring.push_if_novel(summary);
+                }
+            }
+            for (id, stream) in self.streams.iter().enumerate() {
+                stream.episodic_ring.pack_into(
+                    &mut mem[id * mem_width..(id + 1) * mem_width],
+                    &mut bias[id * slots_with_null..(id + 1) * slots_with_null],
+                );
+            }
+            self.policy.wait();
+            self.policy.set_input("episodic_memory", &mem);
+            self.policy.set_input("episodic_bias", &bias);
+        }
         let frames: Vec<_> = arrivals
             .iter()
             .map(|&(id, flags, reward)| {
@@ -332,13 +380,14 @@ impl VectorCore {
                 let previous_action = stream.pending_action.take();
                 stream.active = true;
                 stream.needs_reset = flags.is_last;
-                if !flags.is_first {
+                if !flags.is_first && !flags.is_demo {
                     self.learner.environment_step += 1;
                     self.learner.train_scheduler.observe(
                         config.train_ratio / (config.batch_size * config.batch_length) as f32,
                     );
                 }
-                (id, previous_action, reward, flags)
+                let summary = summaries.and_then(|s| s[id]);
+                (id, previous_action, reward, flags, summary)
             })
             .collect();
         self.learner
@@ -532,10 +581,32 @@ impl VectorCore {
             );
             share_matching(&mut learner.behavior_train, &mut session, "behavior.value.");
             share_matching(&mut learner.world_train, &mut session, "world.exploration.");
+            if config.episodic_memory_slots > 0 {
+                share_matching(
+                    &mut learner.world_train,
+                    &mut session,
+                    "world.episodic_memory.",
+                );
+            }
             session
         });
         sync_matching(&learner.behavior_train, session, "behavior.value.");
         sync_matching(&learner.world_train, session, "world.exploration.");
+        if config.episodic_memory_slots > 0 {
+            sync_matching(&learner.world_train, session, "world.episodic_memory.");
+            let slots_with_null = config.episodic_memory_slots + 1;
+            let mem_width = slots_with_null * EPISODIC_SUMMARY_DIM;
+            let mut mem = vec![0.0; rows * mem_width];
+            let mut bias = vec![0.0; rows * slots_with_null];
+            for (id, stream) in self.streams.iter().enumerate() {
+                stream.episodic_ring.pack_into(
+                    &mut mem[id * mem_width..(id + 1) * mem_width],
+                    &mut bias[id * slots_with_null..(id + 1) * slots_with_null],
+                );
+            }
+            session.set_input("episodic_memory", &mem);
+            session.set_input("episodic_bias", &bias);
+        }
         if config.uses_disagreement() {
             let dim = config.action_dim();
             let spec = config.action_spec();
@@ -595,6 +666,9 @@ impl VectorCore {
             ),
         ]);
         learner.active = self.streams[0].active;
+        if learner.config.episodic_memory_slots > 0 {
+            learner.episodic_ring = self.streams[0].episodic_ring.clone();
+        }
     }
 
     fn learn_scheduled(&mut self, maximum_updates: usize) -> Vec<LearnReport> {
@@ -617,6 +691,9 @@ impl VectorCore {
             &self.learner.world_train
         };
         sync_matching(world_source, &mut self.observe, "world.");
+        if self.learner.config.episodic_memory_slots > 0 {
+            sync_matching(world_source, &mut self.policy, "world.episodic_memory.");
+        }
         let world = started.elapsed().as_secs_f64();
         let started = Instant::now();
         let actor_source = if self.use_ema_acting && self.learner.config.policy_ema_rate.is_some() {
@@ -733,6 +810,13 @@ impl VectorPerception {
         frames: &[(usize, &RgbFrame)],
         metadata: &[(usize, FrameFlags, Reward)],
     ) -> Vec<Reward> {
+        let summaries = (core.learner.config.episodic_memory_slots > 0).then(|| {
+            let mut list = vec![None; core.streams.len()];
+            for &(id, frame) in frames {
+                list[id] = Some(summarize_rgb_frame(frame));
+            }
+            list
+        });
         match self {
             Self::Causal(perception) => {
                 let frames = frames
@@ -741,7 +825,7 @@ impl VectorPerception {
                     .map(|(&(id, frame), &(_, flags, _))| (id, frame, flags.is_first))
                     .collect::<Vec<_>>();
                 perception.submit_frames_rgb8(&frames);
-                core.ingest_encoded(perception, metadata)
+                core.ingest_encoded(perception, metadata, summaries.as_deref())
             }
             Self::Learned(pixels) => {
                 core.acting.wait();
@@ -751,7 +835,7 @@ impl VectorPerception {
                     .map(|&(id, frame)| (id, frame.pixels(), frame.width(), frame.height()))
                     .collect::<Vec<_>>();
                 pixels.cpu_frames(&mut core.observe, &frames);
-                core.ingest_prepared(metadata)
+                core.ingest_prepared(metadata, summaries.as_deref())
             }
         }
     }
@@ -931,10 +1015,27 @@ impl VectorDreamerAgent {
     }
 
     pub(super) fn begin_refs(&mut self, frames: &[(usize, &RgbFrame)]) {
-        let flags = FrameFlags {
-            is_first: true,
-            ..Default::default()
-        };
+        self.begin_refs_with_flags(
+            frames,
+            FrameFlags {
+                is_first: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    pub(super) fn begin_demo_refs(&mut self, frames: &[(usize, &RgbFrame)]) {
+        self.begin_refs_with_flags(
+            frames,
+            FrameFlags {
+                is_first: true,
+                is_demo: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    fn begin_refs_with_flags(&mut self, frames: &[(usize, &RgbFrame)], flags: FrameFlags) {
         self.core
             .check_arrivals(frames.iter().map(|(id, _)| (*id, flags, Reward::default())));
         self.perception.ingest(
@@ -1029,6 +1130,46 @@ impl VectorDreamerAgent {
         )
     }
 
+    pub(super) fn observe_demo_refs(
+        &mut self,
+        transitions: &[(usize, &ActionIndices, &Transition)],
+    ) -> Vec<Reward> {
+        let spec = self.core.learner.config.action_spec();
+        for &(id, action, _) in transitions {
+            assert!(
+                spec.validate_indices(action.as_u16_slice()),
+                "demo action indices do not match action_spec"
+            );
+            let stream = &mut self.core.streams[id];
+            assert!(
+                stream.active && !stream.needs_reset,
+                "begin_demo_episode must precede observe_demo_multi"
+            );
+            assert!(
+                stream.pending_action.is_none(),
+                "cannot replace a pending policy action"
+            );
+            stream.pending_action = Some(action.clone());
+        }
+        let arrivals: Vec<_> = transitions
+            .iter()
+            .map(|&(id, _, t)| {
+                let mut flags = t.flags();
+                flags.is_demo = true;
+                (id, flags, t.reward)
+            })
+            .collect();
+        self.core.check_arrivals(arrivals.iter().copied());
+        self.perception.ingest(
+            &mut self.core,
+            &transitions
+                .iter()
+                .map(|&(id, _, t)| (id, &t.frame))
+                .collect::<Vec<_>>(),
+            &arrivals,
+        )
+    }
+
     /// Context used by the complete perception/belief/policy pipeline.
     pub fn gpu_context(&self) -> Arc<blade_graphics::Context> {
         Arc::clone(&self.core.learner.gpu)
@@ -1052,13 +1193,18 @@ impl VectorDreamerAgent {
                         .map(|a| (a.0, a.1, a.2.is_first))
                         .collect::<Vec<_>>(),
                 );
-                self.core.ingest_encoded(perception, &metadata)
+                self.core.ingest_encoded(perception, &metadata, None)
             }
             VectorPerception::Learned(pixels) => {
                 self.core.acting.wait();
                 self.core.learner.replay.wait_device();
-                pixels.gpu_frames(&mut self.core.observe, &frames);
-                self.core.ingest_prepared(&metadata)
+                if self.core.learner.config.episodic_memory_slots > 0 {
+                    let summaries = pixels.gpu_frames_with_summary(&mut self.core.observe, &frames);
+                    self.core.ingest_prepared(&metadata, Some(&summaries))
+                } else {
+                    pixels.gpu_frames(&mut self.core.observe, &frames);
+                    self.core.ingest_prepared(&metadata, None)
+                }
             }
         };
         // GpuFrame's borrowed capture ownership ends on return. No data readback.

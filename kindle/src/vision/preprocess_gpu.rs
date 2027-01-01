@@ -131,9 +131,35 @@ impl gpu::ShaderData for Bindings {
     }
 }
 
+struct SummaryBindings {
+    patches: gpu::BufferPiece,
+    summaries: gpu::BufferPiece,
+    params: [u32; 4],
+}
+
+impl gpu::ShaderData for SummaryBindings {
+    fn layout() -> gpu::ShaderDataLayout {
+        gpu::ShaderDataLayout {
+            bindings: vec![
+                ("patches", gpu::ShaderBinding::Buffer),
+                ("summaries", gpu::ShaderBinding::Buffer),
+                ("params", gpu::ShaderBinding::Plain { size: 16 }),
+            ],
+        }
+    }
+
+    fn fill(&self, mut context: gpu::PipelineContext) {
+        self.patches.bind_to(&mut context, 0);
+        self.summaries.bind_to(&mut context, 1);
+        self.params.bind_to(&mut context, 2);
+    }
+}
+
 pub(crate) struct GpuPreprocessor {
     gpu: Arc<gpu::Context>,
     pipeline: gpu::ComputePipeline,
+    summary_pipeline: Option<gpu::ComputePipeline>,
+    summary_buffer: Option<gpu::Buffer>,
     encoder: gpu::CommandEncoder,
     completion: Option<gpu::SyncPoint>,
     upload: Option<gpu::Buffer>,
@@ -166,6 +192,8 @@ impl GpuPreprocessor {
         Self {
             gpu,
             pipeline,
+            summary_pipeline: None,
+            summary_buffer: None,
             encoder,
             completion: None,
             upload: None,
@@ -251,12 +279,76 @@ impl GpuPreprocessor {
     }
 
     pub fn gpu_frames(&mut self, session: &mut Session, frames: &[(usize, GpuFrame<'_>)]) {
+        self.gpu_frames_inner(session, frames, false);
+    }
+
+    /// Preprocess GPU-resident frames and simultaneously compute a `4x4x3` (48-float)
+    /// episodic summary per arriving stream on the GPU (reading back only 192 bytes/stream,
+    /// zero pixel readbacks).
+    pub fn gpu_frames_with_summary(
+        &mut self,
+        session: &mut Session,
+        frames: &[(usize, GpuFrame<'_>)],
+    ) -> Vec<Option<[f32; 48]>> {
+        assert!(
+            self.centered_rgb,
+            "GPU episodic summary requires centered learned-RGB preprocessing"
+        );
+        self.gpu_frames_inner(session, frames, true);
+        let mut out = vec![None; self.streams];
+        if frames.is_empty() {
+            return out;
+        }
+        self.wait();
+        let buffer = self.summary_buffer.expect("summary buffer initialized");
+        let slice =
+            unsafe { std::slice::from_raw_parts(buffer.data().cast::<f32>(), self.streams * 48) };
+        for &(stream, _) in frames {
+            let mut arr = [0.0_f32; 48];
+            arr.copy_from_slice(&slice[stream * 48..(stream + 1) * 48]);
+            out[stream] = Some(arr);
+        }
+        out
+    }
+
+    fn ensure_summary_pipeline(&mut self) {
+        if self.summary_pipeline.is_none() {
+            let shader = self.gpu.create_shader(gpu::ShaderDesc {
+                source: include_str!("summarize_4x4.wgsl"),
+                naga_module: None,
+            });
+            self.summary_pipeline =
+                Some(self.gpu.create_compute_pipeline(gpu::ComputePipelineDesc {
+                    full_subgroup_size: None,
+                    name: "kindle_summarize_4x4",
+                    data_layouts: &[&SummaryBindings::layout()],
+                    compute: shader.at("main"),
+                }));
+        }
+        if self.summary_buffer.is_none() {
+            self.summary_buffer = Some(self.gpu.create_buffer(gpu::BufferDesc {
+                name: "kindle_episodic_summaries",
+                size: (self.streams * 48 * size_of::<f32>()) as u64,
+                memory: gpu::Memory::Shared,
+            }));
+        }
+    }
+
+    fn gpu_frames_inner(
+        &mut self,
+        session: &mut Session,
+        frames: &[(usize, GpuFrame<'_>)],
+        compute_summary: bool,
+    ) {
         validate_streams(frames.iter().map(|row| row.0), self.streams);
         for (_, frame) in frames {
             assert!(Arc::ptr_eq(&self.gpu, frame.gpu), "different GPU context");
         }
         if frames.is_empty() {
             return;
+        }
+        if compute_summary {
+            self.ensure_summary_pipeline();
         }
         let target = self.target(session);
         let bindings = frames
@@ -271,7 +363,12 @@ impl GpuPreprocessor {
                 )
             })
             .collect::<Vec<_>>();
-        self.submit(target, &bindings);
+        let summary_streams: Vec<usize> = if compute_summary {
+            frames.iter().map(|&(s, _)| s).collect()
+        } else {
+            Vec::new()
+        };
+        self.submit_with_summary(target, &bindings, &summary_streams);
     }
 
     fn elements(&self) -> u32 {
@@ -365,6 +462,15 @@ impl GpuPreprocessor {
     }
 
     fn submit(&mut self, target: gpu::BufferPiece, bindings: &[Bindings]) {
+        self.submit_with_summary(target, bindings, &[]);
+    }
+
+    fn submit_with_summary(
+        &mut self,
+        target: gpu::BufferPiece,
+        bindings: &[Bindings],
+        summary_streams: &[usize],
+    ) {
         self.wait();
         self.encoder.start();
         let frame_bytes = u64::from(self.elements()) * 4;
@@ -380,6 +486,31 @@ impl GpuPreprocessor {
             for binding in bindings {
                 dispatch.bind(0, binding);
                 dispatch.dispatch([(self.size * self.size).div_ceil(64), 1, 1]);
+            }
+        }
+        if !summary_streams.is_empty() {
+            let elements = self.elements();
+            let size = self.size;
+            let pipeline = self
+                .summary_pipeline
+                .as_ref()
+                .expect("summary pipeline initialized");
+            let summary_buf = self.summary_buffer.expect("summary buffer initialized");
+            let mut pass = self.encoder.compute("summarize_4x4");
+            let mut dispatch = pass.with(pipeline);
+            for &stream in summary_streams {
+                let binding = SummaryBindings {
+                    patches: target,
+                    summaries: summary_buf.into(),
+                    params: [
+                        size,
+                        u32::try_from(stream).unwrap() * elements,
+                        u32::try_from(stream).unwrap() * 48,
+                        0,
+                    ],
+                };
+                dispatch.bind(0, &binding);
+                dispatch.dispatch([1, 1, 1]);
             }
         }
         self.completion = Some(self.gpu.submit(&mut self.encoder));
@@ -406,6 +537,12 @@ impl Drop for GpuPreprocessor {
         }
         for (_, buffer) in self.rgb_filters.drain() {
             self.gpu.destroy_buffer(buffer);
+        }
+        if let Some(buffer) = self.summary_buffer.take() {
+            self.gpu.destroy_buffer(buffer);
+        }
+        if let Some(mut pipeline) = self.summary_pipeline.take() {
+            self.gpu.destroy_compute_pipeline(&mut pipeline);
         }
         self.gpu.destroy_compute_pipeline(&mut self.pipeline);
         self.gpu.destroy_command_encoder(&mut self.encoder);
@@ -758,6 +895,65 @@ mod tests {
                 gpu.destroy_buffer(resident);
                 gpu.destroy_buffer(upload);
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires GPU; exact parity between GPU summarize_4x4 shader and CPU summarize_observation"]
+    fn gpu_episodic_summary_matches_cpu_reference() {
+        use crate::dreamer::{DreamerConfig, ObservationKind};
+        let gpu = Arc::new(crate::init_gpu_context().unwrap());
+        for side in [64usize, 96, 128] {
+            let len = 3 * side * side;
+            let mut graph = meganeura::Graph::new();
+            let input = graph.input("observation", &[2, len]);
+            let output = graph.scale(input, 1.0);
+            graph.set_outputs(vec![output]);
+            let (mut session, _) = meganeura::build(
+                &graph,
+                meganeura::SessionConfig {
+                    mode: meganeura::Mode::Inference,
+                    gpu: Some(Arc::clone(&gpu)),
+                    ..Default::default()
+                },
+            );
+            let mut pixels = GpuPreprocessor::rgb(Arc::clone(&gpu), 2, side);
+            let (w, h) = (320usize, 240usize);
+            let mut rgb = vec![0u8; w * h * 3];
+            for y in 0..h {
+                for x in 0..w {
+                    let off = (y * w + x) * 3;
+                    rgb[off] = ((x * 3 + y) % 256) as u8;
+                    rgb[off + 1] = ((y * 5 + 17) % 256) as u8;
+                    rgb[off + 2] = ((x + y * 2 + 91) % 256) as u8;
+                }
+            }
+            let layout = FrameLayout::new(w as u32, h as u32, (w * 3) as u32, PixelFormat::Rgb8);
+            let upload = gpu.create_buffer(gpu::BufferDesc {
+                name: "summary_test_upload",
+                size: padded_size(layout.byte_len()) as u64,
+                memory: gpu::Memory::Shared,
+            });
+            unsafe {
+                std::ptr::copy_nonoverlapping(rgb.as_ptr(), upload.data(), rgb.len());
+            }
+            let frame = unsafe { GpuFrame::from_buffer(&gpu, &upload, 0, layout) };
+            let summaries = pixels.gpu_frames_with_summary(&mut session, &[(1, frame)]);
+            assert!(summaries[0].is_none());
+            let gpu_summary = summaries[1].expect("stream 1 summary");
+
+            // Read back the preprocessed observation and run CPU summarize_observation on it.
+            session.step();
+            session.wait();
+            let mut obs = vec![0.0f32; 2 * len];
+            session.read_output_by_index(0, &mut obs);
+            let mut cfg = DreamerConfig::tiny(3);
+            cfg.observation_kind = ObservationKind::rgb(side);
+            let cpu_summary = crate::dreamer::summarize_observation(&obs[len..2 * len], &cfg);
+            for (i, (&a, &b)) in gpu_summary.iter().zip(&cpu_summary).enumerate() {
+                assert!((a - b).abs() < 1e-5, "side={side} idx={i}: gpu={a} cpu={b}");
+            }
+            gpu.destroy_buffer(upload);
         }
     }
 }

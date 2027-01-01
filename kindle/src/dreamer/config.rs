@@ -38,9 +38,10 @@ impl<'de> serde::Deserialize<'de> for ObservationKind {
             "rgb48" => Ok(Self::Rgb { side: 48 }),
             "rgb64" => Ok(Self::Rgb { side: 64 }),
             "rgb96" => Ok(Self::Rgb { side: 96 }),
+            "rgb128" => Ok(Self::Rgb { side: 128 }),
             _ => Err(serde::de::Error::unknown_variant(
                 &tag,
-                &["features", "rgb32", "rgb48", "rgb64", "rgb96"],
+                &["features", "rgb32", "rgb48", "rgb64", "rgb96", "rgb128"],
             )),
         }
     }
@@ -215,6 +216,10 @@ fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
 
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
+
 /// Configuration of the D3 baseline. Defaults use the upstream 12M preset;
 /// the pinned upstream default is 200M. Larger presets remain one enum change.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -262,6 +267,21 @@ pub struct DreamerConfig {
     /// `96x96` or `128x128` while keeping full dense spatial tokens for CDP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgb_attention_pool_queries: Option<usize>,
+    /// Optional shared per-token 1x1 channel projection (`C -> proj_channels`)
+    /// over RGB spatial encoder tokens before the posterior MLP. Preserves exact
+    /// per-cell `(y, x)` spatial slots with zero global-average dilution while
+    /// bounding posterior width to `tokens * proj_channels`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rgb_token_proj_channels: Option<usize>,
+    /// Use chrono-spaced multi-timescale GRU update gate biases (`-1.0` to
+    /// `-4.5` across RSSM blocks) instead of DreamerV3's uniform `-1.0` bias
+    /// (2.2-step half-life), preserving cues across horizons exceeding BPTT.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multi_timescale_gru: bool,
+    /// Number of causal episodic key-value memory slots attended by the
+    /// posterior in one differentiable hop (0 disables episodic memory).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub episodic_memory_slots: usize,
     /// Per-patch hidden width immediately before the 64-channel feature decoder
     /// output. Fresh configs use 64 to avoid a hard affine rank bottleneck.
     /// Zero preserves the preset vision depth for legacy checkpoints.
@@ -355,6 +375,18 @@ pub struct DreamerConfig {
     /// training while the actor parameters are gated.
     #[serde(default)]
     pub actor_learning_starts: u64,
+    /// Auxiliary behavior-cloning (BC) cross-entropy weight on recorded demo
+    /// replay transitions (`FrameFlags::is_demo`). Zero omits the BC loss term.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub demo_bc_scale: f32,
+    /// Linear decay horizon (in learner updates) for `demo_bc_scale` down to
+    /// zero so RL smoothly overtakes demonstrations. Zero keeps BC constant.
+    #[serde(default)]
+    pub demo_bc_decay_updates: u64,
+    /// Fraction in `[0.0, 0.5]` of each replay batch reserved for pinned demo
+    /// sequences when available.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub demo_replay_fraction: f32,
     pub learning_rate_warmup: u64,
     pub optimizer_beta1: f32,
     pub optimizer_beta2: f32,
@@ -401,6 +433,9 @@ impl DreamerConfig {
             cdp_vicreg_covariance_scale: 0.0,
             cdp_target_ema_rate: None,
             rgb_attention_pool_queries: None,
+            rgb_token_proj_channels: None,
+            multi_timescale_gru: false,
+            episodic_memory_slots: 0,
             observation_decoder_depth: OBSERVATION_CHANNELS,
             // Full visual replay entries are intentionally compressed to a
             // fixed 7x7x64 map. 100k entries are ~1.25 GB before RSSM context.
@@ -438,6 +473,9 @@ impl DreamerConfig {
             dynamics_learning_rate: None,
             behavior_learning_rate: None,
             actor_learning_starts: 0,
+            demo_bc_scale: 0.0,
+            demo_bc_decay_updates: 0,
+            demo_replay_fraction: 0.0,
             learning_rate_warmup: 1_000,
             optimizer_beta1: 0.9,
             optimizer_beta2: 0.999,
@@ -516,6 +554,17 @@ impl DreamerConfig {
         size.deter + size.stoch * size.classes
     }
 
+    /// Feature width consumed by decision/value/reward heads (`feature_dim`
+    /// plus the optional O(1)-hop episodic memory readout).
+    pub fn decision_feature_dim(&self) -> usize {
+        self.feature_dim()
+            + if self.episodic_memory_slots > 0 {
+                super::networks::EPISODIC_READOUT_DIM
+            } else {
+                0
+            }
+    }
+
     pub(crate) fn latent_parameter_classes(&self) -> usize {
         self.network().classes
     }
@@ -579,12 +628,31 @@ impl DreamerConfig {
     /// Width of the encoded observation entering the posterior MLP after optional
     /// spatial attention pooling.
     pub(crate) fn posterior_encoded_dim(&self) -> usize {
-        if self.observation_kind.is_rgb()
-            && let Some(queries) = self.rgb_attention_pool_queries
-        {
-            queries * self.rgb_encoded_channels()
+        if self.observation_kind.is_rgb() {
+            if let Some(queries) = self.rgb_attention_pool_queries {
+                return queries * self.rgb_encoded_channels();
+            }
+            if let Some(proj) = self.rgb_token_proj_channels {
+                return self.rgb_spatial_tokens() * proj;
+            }
+        }
+        self.encoded_observation_dim()
+    }
+
+    /// Current auxiliary BC weight for recorded demo transitions at `learner_step`.
+    pub fn demo_bc_weight(&self, learner_step: u64) -> f32 {
+        if self.demo_bc_scale <= 0.0 {
+            return 0.0;
+        }
+        if self.demo_bc_decay_updates == 0 {
+            return self.demo_bc_scale;
+        }
+        if learner_step >= self.demo_bc_decay_updates {
+            0.0
         } else {
-            self.encoded_observation_dim()
+            let remaining = (self.demo_bc_decay_updates - learner_step) as f32
+                / self.demo_bc_decay_updates as f32;
+            self.demo_bc_scale * remaining
         }
     }
 
@@ -746,6 +814,20 @@ impl DreamerConfig {
                 return Err("rgb_attention_pool_queries must be positive".into());
             }
         }
+        if let Some(proj) = self.rgb_token_proj_channels {
+            if !self.observation_kind.is_rgb() {
+                return Err("rgb_token_proj_channels requires learned-RGB observations".into());
+            }
+            if proj == 0 {
+                return Err("rgb_token_proj_channels must be positive".into());
+            }
+            if self.rgb_attention_pool_queries.is_some() {
+                return Err(
+                    "rgb_token_proj_channels and rgb_attention_pool_queries are mutually exclusive"
+                        .into(),
+                );
+            }
+        }
         if self.replay_compact_rgb
             && (!self.observation_kind.is_rgb() || !self.observation_dim().is_multiple_of(4))
         {
@@ -805,6 +887,17 @@ impl DreamerConfig {
                     == (self.loss_scales.reconstruction > 0.0))
         {
             return Err("RGB learning requires exactly one of reconstruction or CDP, without host visitation".into());
+        }
+        if self.episodic_memory_slots == 1 {
+            return Err("episodic_memory_slots must be 0 (disabled) or >= 2".into());
+        }
+        if !self.demo_bc_scale.is_finite() || self.demo_bc_scale < 0.0 {
+            return Err("demo_bc_scale must be finite and non-negative".into());
+        }
+        if !self.demo_replay_fraction.is_finite()
+            || !(0.0..=0.5).contains(&self.demo_replay_fraction)
+        {
+            return Err("demo_replay_fraction must be finite and in [0.0, 0.5]".into());
         }
         if self.action_count <= 1 {
             return Err("action_count must be greater than one".into());
@@ -1477,5 +1570,19 @@ mod tests {
 
         hybrid.action_count -= 1;
         assert!(hybrid.check().unwrap_err().contains("action_count"));
+    }
+
+    #[test]
+    fn rgb128_and_episodic_config_serde_roundtrip() {
+        let mut config = DreamerConfig::tiny(3);
+        config.observation_kind = ObservationKind::rgb(128);
+        config.replay_compact_rgb = true;
+        config.rgb_token_proj_channels = Some(32);
+        config.episodic_memory_slots = 32;
+        assert!(config.check().is_ok());
+        let encoded = serde_json::to_vec(&config).unwrap();
+        let decoded: DreamerConfig = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, config);
+        assert_eq!(decoded.observation_kind, ObservationKind::rgb(128));
     }
 }

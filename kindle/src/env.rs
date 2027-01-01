@@ -56,6 +56,7 @@ impl Transition {
             is_first: false,
             is_last: self.terminated || self.truncated,
             is_terminal: self.terminated,
+            is_demo: false,
         }
     }
 }
@@ -98,6 +99,7 @@ mod tests {
                 is_first: false,
                 is_last: true,
                 is_terminal: false,
+                is_demo: false,
             }
         );
     }
