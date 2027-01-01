@@ -599,6 +599,11 @@ impl DreamerCore {
         self.replay.demo_len()
     }
 
+    /// Reset the return `PercentileNormalizer` (e.g., at demo-to-online handoff).
+    pub fn reset_return_normalizer(&mut self) {
+        self.return_normalizer = PercentileNormalizer::new(self.config.return_norm_rate, 1.0);
+    }
+
     pub fn learner_step(&self) -> u64 {
         self.learner_step
     }
@@ -2556,6 +2561,22 @@ impl DreamerAgent {
         reward: Reward,
     ) -> Reward {
         self.inner.observe_gpu(&[(0, frame, flags, reward)])[0]
+    }
+    /// Observe a GPU-resident demonstration frame into pinned demo replay with
+    /// zero pixel readback.
+    pub fn observe_demo_gpu(
+        &mut self,
+        frame: crate::vision::preprocess_gpu::GpuFrame<'_>,
+        action: Option<&ActionIndices>,
+        flags: FrameFlags,
+        reward: Reward,
+    ) -> Reward {
+        self.inner
+            .observe_demo_gpu(&[(0, frame, action, flags, reward)])[0]
+    }
+    /// Reset the return `PercentileNormalizer` at demo-to-online handoff.
+    pub fn reset_return_normalizer(&mut self) {
+        self.inner.reset_return_normalizer();
     }
     pub fn learn(&mut self) -> Option<LearnReport> {
         self.inner.learn()
