@@ -1015,9 +1015,9 @@ mod tests {
         let batch = replay.sample(&config, &mut rng).unwrap();
         let dim = config.action_dim();
         assert_eq!(dim, 4 * 2 + 2 * 7 + 16);
-        for time in 0..config.batch_length {
+        for actions in batch.previous_actions.iter().take(config.batch_length) {
             for row in 0..config.batch_size {
-                let slice = &batch.previous_actions[time][row * dim..(row + 1) * dim];
+                let slice = &actions[row * dim..(row + 1) * dim];
                 let ones = slice.iter().filter(|&&v| v == 1.0).count();
                 assert_eq!(ones, spec.head_count());
             }
