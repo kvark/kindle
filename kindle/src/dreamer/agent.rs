@@ -1897,9 +1897,14 @@ impl DreamerCore {
             self.imagination.set_input("episodic_bias", &bias);
             let mut initial_action = flatten_time(&batch.previous_actions);
             let action_dim = self.config.action_dim();
-            for time in 0..self.config.batch_length {
-                for row in 0..self.config.batch_size {
-                    if batch.flags[time][row].is_first {
+            for (time, step_flags) in batch
+                .flags
+                .iter()
+                .enumerate()
+                .take(self.config.batch_length)
+            {
+                for (row, flags) in step_flags.iter().enumerate().take(self.config.batch_size) {
+                    if flags.is_first {
                         let start = (time * self.config.batch_size + row) * action_dim;
                         initial_action[start..start + action_dim].fill(0.0);
                     }
