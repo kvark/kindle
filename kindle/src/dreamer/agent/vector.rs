@@ -1212,6 +1212,60 @@ impl VectorDreamerAgent {
         rewards
     }
 
+    /// Consume GPU-resident demonstration frames into pinned demo replay with
+    /// zero pixel readback. For `flags.is_first`, pass `action = None`; for
+    /// subsequent steps pass `Some(demo_action)`.
+    pub fn observe_demo_gpu(
+        &mut self,
+        arrivals: &[(
+            usize,
+            GpuFrame<'_>,
+            Option<&ActionIndices>,
+            FrameFlags,
+            Reward,
+        )],
+    ) -> Vec<Reward> {
+        let spec = self.core.learner.config.action_spec();
+        for &(id, _, action, flags, _) in arrivals {
+            if flags.is_first {
+                assert!(
+                    action.is_none(),
+                    "demo first frame must not carry a previous action"
+                );
+            } else {
+                let action = action.expect("non-first demo frame requires a demo action");
+                assert!(
+                    spec.validate_indices(action.as_u16_slice()),
+                    "demo action indices do not match action_spec"
+                );
+                let stream = &mut self.core.streams[id];
+                assert!(
+                    stream.active && !stream.needs_reset,
+                    "is_first demo frame must precede subsequent observe_demo_gpu frames"
+                );
+                assert!(
+                    stream.pending_action.is_none(),
+                    "cannot replace a pending policy action"
+                );
+                stream.pending_action = Some(action.clone());
+            }
+        }
+        let gpu_arrivals: Vec<_> = arrivals
+            .iter()
+            .map(|&(id, frame, _, mut flags, reward)| {
+                flags.is_demo = true;
+                (id, frame, flags, reward)
+            })
+            .collect();
+        self.observe_gpu(&gpu_arrivals)
+    }
+
+    /// Reset the return `PercentileNormalizer` (used at demo-to-online handoff
+    /// so high-return demonstrations do not suppress early online advantages).
+    pub fn reset_return_normalizer(&mut self) {
+        self.core.learner.reset_return_normalizer();
+    }
+
     pub fn learn_scheduled(&mut self, maximum_updates: usize) -> Vec<LearnReport> {
         self.core.learn_scheduled(maximum_updates)
     }

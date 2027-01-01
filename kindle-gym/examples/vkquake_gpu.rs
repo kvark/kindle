@@ -10,10 +10,10 @@ fn main() {
 mod native {
     use clap::Parser;
     use kindle::{
-        ActionComponent, ActionMode, ActionSpec, ActionValue, DreamerAgent, DreamerConfig,
-        FrameFlags, ObservationKind, Reward, vision::capture::CaptureStream,
+        ActionComponent, ActionIndices, ActionMode, ActionSpec, ActionValue, DreamerAgent,
+        DreamerConfig, FrameFlags, ObservationKind, Reward, vision::capture::CaptureStream,
     };
-    use rand::{SeedableRng, rngs::StdRng};
+    use rand::{Rng, SeedableRng, rngs::StdRng};
     use serde_json::json;
     use std::{
         collections::HashSet,
@@ -99,6 +99,25 @@ mod native {
         /// Replay buffer capacity in frames.
         #[arg(long, default_value_t = 16_384)]
         replay_capacity: usize,
+        /// Number of live E1M1 demonstration episodes recorded via zero-readback
+        /// `observe_demo_gpu` into pinned demo replay before online play.
+        #[arg(long, default_value_t = 0)]
+        demo_episodes: usize,
+        /// Maximum decisions per recorded demonstration episode.
+        #[arg(long, default_value_t = 384)]
+        demo_steps_per_ep: usize,
+        /// World+behavior pretraining updates on pinned demos before online handoff.
+        #[arg(long, default_value_t = 0)]
+        demo_pretrain_updates: usize,
+        /// Behavioral-cloning auxiliary loss scale on demo replay frames.
+        #[arg(long, default_value_t = 0.0)]
+        demo_bc_scale: f32,
+        /// Learner updates over which `demo_bc_scale` decays linearly to 0 (0 = constant).
+        #[arg(long, default_value_t = 0)]
+        demo_bc_decay_updates: u64,
+        /// Fraction of replay batch rows drawn from pinned demo replay (0.0..=1.0).
+        #[arg(long, default_value_t = 0.0)]
+        demo_replay_fraction: f32,
         #[arg(long)]
         game: PathBuf,
         /// Directory containing id1/pak0.pak. Existing configs are not copied.
@@ -391,6 +410,9 @@ mod native {
         config.seed = args.seed;
         config.replay_capacity = args.replay_capacity;
         config.train_ratio = args.train_ratio;
+        config.demo_bc_scale = args.demo_bc_scale;
+        config.demo_bc_decay_updates = args.demo_bc_decay_updates;
+        config.demo_replay_fraction = args.demo_replay_fraction;
         if let Some(lr) = args.lr {
             config.learning_rate = lr;
         }
@@ -589,6 +611,225 @@ mod native {
                 }
                 let f = capture.next_frame()?;
                 f.finish(false)?;
+            }
+        }
+        // Optional Phase 4a/5 zero-readback GPU demonstration warmstart on E1M1.
+        let mut demo_summaries: Vec<serde_json::Value> = Vec::new();
+        let mut demo_frames_total = 0usize;
+        let mut demo_pretrain_ran = 0usize;
+        if args.demo_episodes > 0 {
+            if !args.hybrid_actions || args.pose_env.is_none() {
+                return Err("--demo-episodes requires --hybrid-actions and --pose-env".into());
+            }
+            // Opening E1M1 progression waypoints: spawn -> north corridor ->
+            // north hall combat bend -> west doorway -> elevator down -> north bridge.
+            const WAYPOINTS: [(f32, f32, bool); 6] = [
+                (480.0, 128.0, false),
+                (464.0, 544.0, false),
+                (160.0, 544.0, false),
+                (-40.0, 560.0, true), // wait on elevator until z < -180
+                (-140.0, 688.0, false),
+                (-140.0, 1150.0, false),
+            ];
+            for demo_ep in 0..args.demo_episodes {
+                let mut d_visited: HashSet<(i32, i32)> = HashSet::new();
+                let mut d_spawn: Option<(f32, f32)> = None;
+                let mut d_prev_kills = 0.0_f32;
+                let mut d_kills = 0u32;
+                let mut d_max_dist = 0.0_f32;
+                let mut d_min_hp = 100.0_f32;
+                let mut d_saw_alive = false;
+                let mut wp_idx = 0usize;
+                let mut prev_action: Option<ActionIndices> = None;
+                let ep_yaw_bias: f32 = rng.random_range(-5.0..5.0);
+
+                for d_step in 0..=args.demo_steps_per_ep {
+                    let frame = capture.next_frame()?;
+                    let pose = pose_reader.as_mut().and_then(PoseReader::poll);
+                    let mut extrinsic = 0.0_f32;
+                    let mut died = false;
+                    let is_first = d_step == 0;
+                    if let Some(p) = pose {
+                        if p.health > 0.0 {
+                            d_saw_alive = true;
+                        }
+                        if d_saw_alive {
+                            d_min_hp = d_min_hp.min(p.health);
+                        }
+                        let (sx, sy) = *d_spawn.get_or_insert((p.x, p.y));
+                        d_max_dist = d_max_dist.max((p.x - sx).hypot(p.y - sy));
+                        let cell = ((p.x / 96.0).floor() as i32, (p.y / 96.0).floor() as i32);
+                        if d_visited.insert(cell) && !is_first {
+                            extrinsic += 1.0;
+                        }
+                        if !is_first && p.kills > d_prev_kills {
+                            let delta = (p.kills - d_prev_kills).round().max(0.0) as u32;
+                            extrinsic += 5.0 * delta as f32;
+                            d_kills += delta;
+                        }
+                        d_prev_kills = p.kills;
+                        if d_saw_alive && !is_first && p.health <= 0.0 {
+                            died = true;
+                        }
+                    }
+                    let is_last = d_step == args.demo_steps_per_ep || died;
+                    let boundary = FrameFlags {
+                        is_first,
+                        is_last,
+                        is_terminal: died && !is_first,
+                        is_demo: true,
+                    };
+                    agent.observe_demo_gpu(
+                        frame.frame(),
+                        if is_first { None } else { prev_action.as_ref() },
+                        boundary,
+                        Reward {
+                            extrinsic,
+                            intrinsic: 0.0,
+                        },
+                    );
+                    demo_frames_total += 1;
+                    if is_last {
+                        release_all(&x11_input, &mut held_keys);
+                        demo_summaries.push(json!({
+                            "demo_ep": demo_ep,
+                            "steps": d_step,
+                            "cells": d_visited.len(),
+                            "kills": d_kills,
+                            "max_dist": d_max_dist,
+                            "min_health": d_min_hp,
+                            "wp_reached": wp_idx,
+                            "died": died,
+                        }));
+                        eprintln!(
+                            "demo_ep={}/{} steps={d_step} cells={} kills={d_kills} max_dist={:.1} min_hp={:.0} wp={wp_idx}/{}",
+                            demo_ep + 1,
+                            args.demo_episodes,
+                            d_visited.len(),
+                            d_max_dist,
+                            d_min_hp,
+                            WAYPOINTS.len()
+                        );
+                        // Reset E1M1 cleanly before next demo episode or online start.
+                        x11_input.send_key(7, true);
+                        frame.finish(false)?;
+                        for drain in 0..120 {
+                            let f = capture.next_frame()?;
+                            if drain == 0 {
+                                x11_input.send_key(7, false);
+                            }
+                            f.finish(false)?;
+                            if drain >= 8
+                                && pose_reader
+                                    .as_mut()
+                                    .is_none_or(|r| r.poll().is_some_and(|p| p.health > 0.0))
+                            {
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                    let (move_fb, strafe, turn, attack) = if let Some(p) = pose {
+                        while wp_idx + 1 < WAYPOINTS.len() {
+                            let (tx, ty, wait_elev) = WAYPOINTS[wp_idx];
+                            let dist = (tx - p.x).hypot(ty - p.y);
+                            let done = if wait_elev { p.z < -180.0 } else { dist < 56.0 };
+                            if done {
+                                wp_idx += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        let (tx, ty, wait_elev) = WAYPOINTS[wp_idx];
+                        let dist = (tx - p.x).hypot(ty - p.y);
+                        let target_yaw = (ty - p.y).atan2(tx - p.x).to_degrees();
+                        let jitter: f32 = ep_yaw_bias + rng.random_range(-4.0..4.0);
+                        let dyaw =
+                            ((target_yaw - p.yaw + 180.0).rem_euclid(360.0) - 180.0) + jitter;
+                        let turn = if dyaw > 9.0 {
+                            0u16 // Left (+yaw)
+                        } else if dyaw < -9.0 {
+                            2u16 // Right (-yaw)
+                        } else {
+                            1u16 // Straight
+                        };
+                        let waiting_on_elev = wait_elev && dist < 44.0 && p.z > -180.0;
+                        let move_fb = if waiting_on_elev {
+                            1u16
+                        } else if dyaw.abs() < 55.0 {
+                            2u16 // Forward (W)
+                        } else {
+                            1u16
+                        };
+                        let strafe = if !waiting_on_elev && rng.random_bool(0.12) {
+                            if rng.random_bool(0.5) { 0u16 } else { 2u16 }
+                        } else {
+                            1u16
+                        };
+                        let in_combat_zone = p.y > 300.0 || p.z < -150.0;
+                        let attack = u16::from(in_combat_zone && (d_step % 3 == 0));
+                        (move_fb, strafe, turn, attack)
+                    } else {
+                        (2u16, 1u16, 1u16, 0u16)
+                    };
+                    let act = ActionIndices::from_slice(&[
+                        usize::from(move_fb),
+                        usize::from(strafe),
+                        usize::from(turn),
+                        usize::from(attack),
+                    ]);
+                    let desired_demo_keys = [
+                        move_fb == 2,
+                        move_fb == 0,
+                        strafe == 0,
+                        strafe == 2,
+                        turn == 0,
+                        turn == 2,
+                        attack == 1,
+                    ];
+                    for (idx, (&want, held)) in desired_demo_keys
+                        .iter()
+                        .zip(held_keys.iter_mut())
+                        .enumerate()
+                    {
+                        if want != *held {
+                            x11_input.send_key(idx, want);
+                            *held = want;
+                        }
+                    }
+                    prev_action = Some(act);
+                    frame.finish(false)?;
+                    for _ in 1..args.action_repeat {
+                        let skip = capture.next_frame()?;
+                        skip.finish(false)?;
+                    }
+                }
+            }
+            if args.learn && !args.random_policy && args.demo_pretrain_updates > 0 {
+                let pretrain_start = Instant::now();
+                for upd in 0..args.demo_pretrain_updates {
+                    if let Some(report) = agent.learn() {
+                        assert!(
+                            report.world.total_loss.is_finite()
+                                && report.behavior.total_loss.is_finite()
+                        );
+                        demo_pretrain_ran += 1;
+                        if (upd + 1) % 100 == 0 || upd + 1 == args.demo_pretrain_updates {
+                            eprintln!(
+                                "demo_pretrain={}/{} world={:.3} behavior={:.3} elapsed={:.1}s",
+                                upd + 1,
+                                args.demo_pretrain_updates,
+                                report.world.total_loss,
+                                report.behavior.total_loss,
+                                pretrain_start.elapsed().as_secs_f64()
+                            );
+                        }
+                    }
+                }
+                // Issue #32 §4.3: reset PercentileNormalizer at demo-to-online handoff
+                // so high-return demos do not suppress early online RL advantages.
+                agent.reset_return_normalizer();
+                agent.save_checkpoint(root.join("post_pretrain"))?;
             }
         }
         let mut saw_alive = false;
@@ -922,6 +1163,9 @@ mod native {
             "total_kills": total_kills,
             "total_unique_cells": all_visited_cells.len(),
             "episodes": episode_summaries,
+            "demo_episodes": demo_summaries,
+            "demo_frames": demo_frames_total,
+            "demo_pretrain_updates": demo_pretrain_ran,
             "competence_claim": false
         });
         fs::write(
