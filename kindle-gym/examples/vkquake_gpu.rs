@@ -68,9 +68,12 @@ mod native {
         /// (`Discrete(3)`), plus simultaneous attack (`MultiBinary(1)`).
         #[arg(long)]
         hybrid_actions: bool,
-        /// Engine frames per agent decision (4 at 60 Hz = 15 Hz decision rate).
+        /// Engine frames per agent decision (4 at 60 Hz or 2 at 30 Hz = 15 Hz decision rate).
         #[arg(long, default_value_t = 1)]
         action_repeat: usize,
+        /// Deterministic per-frame Quake simulation rate (`host_framerate = 1 / sim_fps`).
+        #[arg(long, default_value_t = 60.0)]
+        sim_fps: f32,
         /// Environment variable name used by the game binary to write a 64-byte
         /// binary pose telemetry SHM file (enables sparse novel-cell + kill reward).
         #[arg(long)]
@@ -360,8 +363,12 @@ mod native {
     }
 
     pub fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
-        if args.steps == 0 || args.action_repeat == 0 {
-            return Err("steps and action_repeat must be positive".into());
+        if args.steps == 0
+            || args.action_repeat == 0
+            || !args.sim_fps.is_finite()
+            || args.sim_fps <= 0.0
+        {
+            return Err("steps, action_repeat, and sim_fps must be positive".into());
         }
         fs::create_dir_all(&args.output)?;
         let root = args.output.canonicalize()?;
@@ -476,9 +483,17 @@ mod native {
             args.data.canonicalize()?.join("id1/pak0.pak"),
             game_data.join("id1/pak0.pak"),
         )?;
+        // `host_maxfps 72` disables vkQuake's wall-clock `host_netinterval`
+        // renderer/server isolation (which activates whenever `host_maxfps <= 0`
+        // or `> 72`), ensuring every rendered frame executes exactly one
+        // deterministic `host_framerate` physics tick with zero wall-clock jumps
+        // across learner updates.
+        let host_framerate = 1.0_f64 / f64::from(args.sim_fps);
         fs::write(
             game_data.join("id1/autoexec.cfg"),
-            "bind w +forward\nbind s +back\nbind a +moveleft\nbind d +moveright\nbind Left +left\nbind Right +right\nbind space +attack\nbind r \"map e1m1\"\ncl_yawspeed 180\nvid_vsync 0\nhost_maxfps 0\nhost_framerate 0.016666667\nmap e1m1\n",
+            format!(
+                "bind w +forward\nbind s +back\nbind a +moveleft\nbind d +moveright\nbind Left +left\nbind Right +right\nbind space +attack\nbind r \"map e1m1\"\ncl_yawspeed 180\nvid_vsync 0\nhost_maxfps 72\nhost_framerate {host_framerate:.9}\nmap e1m1\n"
+            ),
         )?;
         let socket = root.join("capture.sock");
         let pose_shm = PathBuf::from(format!("/dev/shm/kindle-pose-{}", std::process::id()));
@@ -547,6 +562,7 @@ mod native {
         let mut ep_kills = 0u32;
         let mut total_kills = 0u32;
         let mut ep_max_dist = 0.0_f32;
+        let mut ep_min_health = 100.0_f32;
         let mut ep_cells = 0usize;
         let mut ep_step = 0usize;
         let mut stuck_anchor: Option<(f32, f32)> = None;
@@ -592,6 +608,9 @@ mod native {
             if let Some(p) = pose {
                 if p.health > 0.0 {
                     saw_alive = true;
+                }
+                if saw_alive {
+                    ep_min_health = ep_min_health.min(p.health);
                 }
                 let (sx, sy) = *spawn_xy.get_or_insert((p.x, p.y));
                 let dist = (p.x - sx).hypot(p.y - sy);
@@ -660,6 +679,7 @@ mod native {
                         "novel_reward": ep_cells,
                         "kills": ep_kills,
                         "max_dist": ep_max_dist,
+                        "min_health": ep_min_health,
                         "died": died,
                     }));
                 }
@@ -677,17 +697,19 @@ mod native {
                     "novel_reward": ep_cells,
                     "kills": ep_kills,
                     "max_dist": ep_max_dist,
+                    "min_health": ep_min_health,
                     "died": died,
                     "stuck": hit_stuck,
                 }));
                 eprintln!(
-                    "ep={} step={step}/{} updates={} cells={} kills={} max_dist={:.1} died={died} stuck={hit_stuck} total_unique_cells={}",
+                    "ep={} step={step}/{} updates={} cells={} kills={} (tot={total_kills}) max_dist={:.1} min_hp={:.0} died={died} stuck={hit_stuck} total_unique_cells={}",
                     episode_summaries.len(),
                     args.steps,
                     agent.core().learner_step(),
                     visited_cells.len(),
                     ep_kills,
                     ep_max_dist,
+                    ep_min_health,
                     all_visited_cells.len()
                 );
                 // Reload E1M1 via `r` key and drain until player respawns with health > 0.
@@ -713,6 +735,7 @@ mod native {
                 prev_kills = 0.0;
                 ep_kills = 0;
                 ep_max_dist = 0.0;
+                ep_min_health = 100.0;
                 ep_cells = 0;
                 ep_step = 0;
                 stuck_anchor = None;
